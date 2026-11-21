@@ -40,7 +40,7 @@ input and system parts.
 | **Main screen on top** | 3DS: normally you play on the bottom screen, with this option you put your town on the top screen. |
 | **Stacked fruit** | Optional, off by default: up to 9 of a fruit in one pocket slot. |
 | **New Leaf controls** | Optional, off by default: Y picks up items and pulls weeds, B only runs, X opens the pockets, the D-pad's left and right swap tools. |
-| **More from AC:WW+** | Optional, each off by default, from [AC:WW+](https://github.com/migueliranzo/acww-plus): Bell bags that stack in the pockets, trees shaken with the net or the fishing rod, several items for Blathers at once, Nookington's and Nook's sales without a second player, and the monkeys (Champ, Nana, Simon, Tammi, Monty, Elise) moving in. |
+| **More from AC:WW+** | Optional, each off by default, from [AC:WW+](https://github.com/migueliranzo/acww-plus): Bell bags that stack in the pockets, trees shaken with the net or the fishing rod, several items for Blathers at once, Nookington's and Nook's sales without a second player, the monkeys (Champ, Nana, Simon, Tammi, Monty, Elise) moving in, and "Change my look" on the upstairs phone (skin tone, shoes, socks). |
 | **Other languages** | English, French, German, Italian or Spanish text, taken from your own copy of the European version. Only German has been tested so far. |
 | **Built from your own cartridge** | The game's data comes from your own dump. No game content is distributed. |
 

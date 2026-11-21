@@ -25,10 +25,11 @@ documentation, and the changes the patches in `patches/` make.
 (GPL-3.0), whose forwarder is also the model for `ports/3ds/cia/forwarder.c`.
 
 The options "Bell bags stack", "Shake trees with tools", "Several items for
-Blathers", "Nook's without multiplayer", "Monkeys move in" and the tool swap of
-"New Leaf controls" follow
+Blathers", "Nook's without multiplayer", "Monkeys move in", "Change my look"
+and the tool swap of "New Leaf controls" follow
 [migueliranzo/acww-plus](https://github.com/migueliranzo/acww-plus) (a ROM
-hack; its findings, written again for the decompilation's code), under its MIT
+hack; its findings, written again for the decompilation's code; "Change my
+look" also keeps its texts, colours and map of the body palette), under its MIT
 license:
 
 > MIT License

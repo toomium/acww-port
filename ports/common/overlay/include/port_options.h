@@ -61,6 +61,17 @@ static inline unsigned short port_bag_of(int bells) {  // the bag of these Bells
 // "Several items for Blathers": in his item picker X marks pockets; each time he would open it again the next marked
 // one is handed to him (modern/port/museum_bulk.cpp; src/ov047, src/ov101)
 int port_museum_bulk(void);
+// "Change my look": the upstairs phone's Service Center changes the skin tone (the tan then fades no paler than it),
+// the shoes' and the socks' colours (modern/port/look.cpp; src/ov004/unk_ov004_02229660*.cpp, src/main/unk_02004558.cpp)
+int port_look(void);
+void *Port_LookPhoneChoices(int waking);       // the Service Center's list (a PhoneChoiceSet), "My look" in it
+unsigned Port_LookPhoneNext(int waking, int t);  // the message choice t of that list leads to
+void Port_LookPhoneMessage(unsigned msg);      // a phone message opens: its reply's change made
+unsigned Port_LookTanFloor(void *player, unsigned tan);  // a faded tan (a PlayerData's): not below the tone chosen
+void Port_LookBodyLoaded(void *actor);         // a PlayerActor's body model just loaded: its shoes and socks coloured
+// The port's own messages, served before a BMG file is read (src/main/unk_020a6974.cpp BmgReader::loadMessage): 1 when
+// the reader (a BmgReader, with its path and index set) got one
+int Port_BmgMessage(void *reader);
 int Port_MuseumPickerOpen(void);                // his picker is open: X marks (ov101 PocketItemSelectMenu::mainAct06)
 void Port_MuseumMark(int slot, unsigned *bits);  // X on pocket slot: marked or unmarked (bits: the grid's ring marks)
 void Port_MuseumPicked(int slot, unsigned *bits);  // A on slot: no mark any more (the game takes it)
