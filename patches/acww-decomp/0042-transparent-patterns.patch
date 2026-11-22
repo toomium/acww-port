@@ -4,7 +4,8 @@ Subject: [PATCH] Patterns: "Transparent patterns" (option ACWW_PATTERN_ALPHA)
 From AC:WW+ (github.com/migueliranzo/acww-plus, MIT). Colour 0 of a pattern is black in all 16 palettes and the game
 never uses it (the editor offers 1-15). With the option:
 - the pattern editor's L and R reach it (L: 1, 0, 15; R: 15, 0, 1; PatternEditorMenu::cycleColorByShoulder), its
-  marker off the screen as AC:WW+'s;
+  marked as a 16th colour right of the last (AC:WW+ moved the marker off the screen: a piece of it showed at the
+  edge); on the canvas colour 0 shows the editor's background;
 - a pattern laid on the ground shows the ground through colour 0: the field's pattern models
   (CachedModel::loadWithSharedTex) get the TEXIMAGE bit "palette colour 0 transparent" in their materials as they
   bind the pattern's texture. The texture itself stays as it was, so a room's wallpaper or carpet made from the
@@ -13,8 +14,8 @@ never uses it (the editor offers 1-15). With the option:
 Off, the game's.
 ---
  src/main/unk_02053848.cpp        | 12 ++++++++++++
- src/ov123/unk_ov123_02291f60.cpp | 15 +++++++++++++++
- 2 files changed, 27 insertions(+)
+ src/ov123/unk_ov123_02291f60.cpp | 18 ++++++++++++++++++
+ 2 files changed, 30 insertions(+)
 
 diff --git a/src/main/unk_02053848.cpp b/src/main/unk_02053848.cpp
 index 28e9619..304de23 100644
@@ -47,7 +48,7 @@ index 28e9619..304de23 100644
      initRenderObj();
      return TRUE;
 diff --git a/src/ov123/unk_ov123_02291f60.cpp b/src/ov123/unk_ov123_02291f60.cpp
-index 8b4f18b..57f24a2 100644
+index 8b4f18b..09d200d 100644
 --- a/src/ov123/unk_ov123_02291f60.cpp
 +++ b/src/ov123/unk_ov123_02291f60.cpp
 @@ -1,3 +1,6 @@
@@ -57,7 +58,17 @@ index 8b4f18b..57f24a2 100644
  #include "ds_div.h"
  #include "host_labels.h"
  #include "host_overlay_vars.h"
-@@ -2268,6 +2271,12 @@ BOOL PatternEditorMenu::cycleColorByShoulder() {
+@@ -1209,6 +1212,9 @@ void PatternEditorMenu::setColor(u8 v)
+ {
+     color = v;
+     colorMarkerX = (v - 1) * 12;
++#ifdef ENHANCED_PORT
++    if (v == 0) colorMarkerX = 15 * 12;  // ("Transparent patterns": colour 0 marked as a 16th, right of the last)
++#endif
+ }
+ 
+ void PatternEditorMenu::setPalette(u8 a) {
+@@ -2268,6 +2274,12 @@ BOOL PatternEditorMenu::cycleColorByShoulder() {
      u32 t = gPad[1];
      if (t & 0x200) {
          u32 v = color;
@@ -70,7 +81,7 @@ index 8b4f18b..57f24a2 100644
          if (v > 1) {
              setColor(v - 1);
          } else {
-@@ -2277,6 +2286,12 @@ BOOL PatternEditorMenu::cycleColorByShoulder() {
+@@ -2277,6 +2289,12 @@ BOOL PatternEditorMenu::cycleColorByShoulder() {
      }
      if (t & 0x100) {
          u32 v = color;
