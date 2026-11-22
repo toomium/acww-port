@@ -74,6 +74,18 @@ void Port_LookBodyLoaded(void *actor);         // a PlayerActor's body model jus
 // umbrella gets holes; worn clothes stay black there (src/ov123, src/main/unk_02070560.cpp; the textures are made when
 // a scene loads, so after a change of the option the next scene shows it)
 int port_pattern_alpha(void);
+// "Furniture outdoors": furniture dropped in town drawn as its 3D model, turned the way the player faced, solid on all
+// its squares (modern/port/outdoor_ftr.cpp; src/ov003/unk_ov003_022192b4.cpp, src/main/unk_02041e00.cpp). The squares a
+// piece of 2 or 4 covers hold 0xf031 in the save: with the option off they stay blocked until it is on again.
+int port_outdoor_ftr(void);
+void Port_FtrBeginDraw(void *fieldObjects);  // FieldObj_DrawUnits starts a frame
+void Port_FtrRelease(void);                  // the field's objects are deleted (the scene ends)
+int Port_FtrDraw(void *fieldObjects, unsigned short *cell, int x, int z, void *mtx);  // 1: drawn as furniture
+const unsigned char *Port_FtrShape(unsigned short *item, int x, int z);  // a collision shape record, 0: the game's
+unsigned short Port_FtrDropItem(unsigned short item);  // an item about to be dropped (furniture: its facing set)
+void Port_FtrDropDone(void);
+int Port_FtrDropFits(void *checkFreeUnit, unsigned kind, void *map, int x, int z, void *from);  // all its squares free
+void Port_FtrTreeDrop(int x, int z, unsigned short item);  // a tree dropped item on unit (x, z)
 // The port's own messages, served before a BMG file is read (src/main/unk_020a6974.cpp BmgReader::loadMessage): 1 when
 // the reader (a BmgReader, with its path and index set) got one
 int Port_BmgMessage(void *reader);

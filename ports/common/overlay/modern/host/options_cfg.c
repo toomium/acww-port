@@ -44,7 +44,8 @@ static const char *const kScales[] = {"1x", "2x", "3x", "4x"};
     {"Style", "Transparent patterns", "ACWW_PATTERN_ALPHA", "L and R in the pattern editor reach a see-through colour.", 0, 1, 0, 0, 0, 0}, \
     {"Town", "Several items for Blathers", "ACWW_MUSEUM_BULK", "In his list X marks items; he then takes them one by one.", 0, 1, 0, 0, 0, 0}, \
     {"Town", "Nook's without multiplayer", "ACWW_NOOK_SOLO", "Nookington's and Nook's sales without a second player.", 0, 1, 0, 0, 0, 0}, \
-    {"Town", "Monkeys move in", "ACWW_MONKEYS", "Champ, Nana, Simon, Tammi, Monty and Elise can move in.", 0, 1, 0, 0, 0, 0}
+    {"Town", "Monkeys move in", "ACWW_MONKEYS", "Champ, Nana, Simon, Tammi, Monty and Elise can move in.", 0, 1, 0, 0, 0, 0}, \
+    {"Town", "Furniture outdoors", "ACWW_OUTDOOR_FTR", "Furniture dropped in town stands there as itself.", 0, 1, 0, 0, 0, 0}
 #ifdef __SWITCH__
 static Option sOpts[] = {
     FPS,
@@ -108,6 +109,7 @@ ROW_ON(port_pattern_alpha, "ACWW_PATTERN_ALPHA")
 ROW_ON(port_museum_bulk, "ACWW_MUSEUM_BULK")
 ROW_ON(port_nook_solo, "ACWW_NOOK_SOLO")
 ROW_ON(port_monkeys, "ACWW_MONKEYS")
+ROW_ON(port_outdoor_ftr, "ACWW_OUTDOOR_FTR")
 int gpu3d_wide_wanted(void);  // (gpu3d/gpu3d_geom.c: ACWW_WIDE)
 int port_wide_ranges(void) {
     static int on = -1;
