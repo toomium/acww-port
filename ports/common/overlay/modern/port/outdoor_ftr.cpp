@@ -3,10 +3,12 @@
 // (items 0x3000-0x4ba3: model << 2 | facing) is drawn as its 3D model, turned the way the player faced, solid, a piece
 // of 2 or 2x2 squares on all of them (its other squares hold 0xf031, the rooms' "covered by furniture" item).
 // Furniture shaken out of a tree stays a leaf until picked up (in this scene).
-// - The models: a cache of SLOTS, loaded one a frame, least recently drawn ones given up for a new one. Their
-//   textures halved (a quarter of the VRAM) into two texture arenas and one palette block, cut from the game's own
-//   VRAM allocator once the town has loaded (src/main/unk_020b7f7c.cpp: it has no free and stops the game when it
-//   runs out, so the arenas leave RESERVE to it). A model that doesn't fit is a leaf (the game's icon) meanwhile.
+// - The models: a cache of SLOTS, loaded one a frame, least recently drawn ones given up for a new one. Their textures
+//   go to the port's own texture memory (gpu3d_tex_uploads.h: image slot 3, 128 KB, which the town leaves without a
+//   VRAM bank; the game's allocator has about 46 KB free there and stops the game when it runs out), their palettes
+//   to one block cut from the game's palette VRAM once the town has loaded (PLTT_RESERVE left to it). A model that
+//   doesn't fit is a leaf (the game's icon) meanwhile. Textures in full; one that finds no room while every model is
+//   in view is halved (AC:WW+'s tex_halve: a quarter of the memory), giving up farther models.
 // - Not ported: AC:WW+'s lamps (on / off with A) and sitting, experimental there.
 // Game code (the game's flags; modern/port/ is built for the console ports only).
 #ifdef ENHANCED_PORT
@@ -36,7 +38,7 @@ void NNS_G3dBindMdlPltt(void *a, void *b);
 u32 NNS_G3dTexGetRequiredSize(void *p);
 u32 NNS_G3dTex4x4GetRequiredSize(void *p);
 u32 NNS_G3dPlttGetRequiredSize(void *p);
-BOOL Gfx3d_LoadTexWithKeys(void *tex, u32 texKey, u32 tex4x4Key);
+void NNS_G3dTexSetTexKey(void *tex, u32 texKey, u32 tex4x4Key);
 BOOL Gfx3d_LoadPlttWithKey(void *tex, u32 plttKey);
 s32 Str_SPrintf(char *buf, const char *fmt, ...);
 void Mtx43_RotateY(Mtx43 *m, s32 angle);
@@ -52,16 +54,18 @@ BOOL TownBlockMap_IsBuried(void *g, s32 x, s32 z);
 s32 FS_ReadFile(FSFile *f, void *buf, s32 n);
 BOOL FS_CloseFile(FSFile *f);
 extern BlockMap *gSceneBlockMap;
-extern u32 sTexVramTexelALo, sTexVramTexelAHi, sTexVramIdxALo, sTexVramIdxAHi;  // (src/main/unk_020b7f7c.cpp)
-extern u32 sTexVramTexelBLo, sTexVramTexelBHi, sTexVramIdxBLo, sTexVramIdxBHi, sPlttVramUsed, sPlttVramSize;
+extern u32 sPlttVramUsed, sPlttVramSize;  // (src/main/unk_020b7f7c.cpp)
+int gpu3d_port_slot_free(void);  // (gpu3d_tex_uploads.h)
+
+void gpu3d_port_slot_write(u32 off, const void *src, u32 len);
 }
 
 enum {
     FTR_LO = 0x3000, FTR_END = 0x4ba4, COVERED = 0xf031, EMPTY = 0xfff1,
-    SLOTS = 24, ARENAS = 2, ALIGN = 0x40, PLTT_SLOT = 0x80,  // (every furniture palette is 0x80 bytes or less)
-    TEX_RESERVE = 0x200, PLTT_RESERVE = 0x400, MIN_ARENA = 0x1000, MAX_ARENA = 0x8000,
+    SLOTS = 32, ALIGN = 0x40, PLTT_SLOT = 0x80,  // (every furniture palette is 0x80 bytes or less)
+    PORT_SLOT = 0x60000, PORT_SIZE = 0x20000, PLTT_RESERVE = 0x400,
     HEAP_MIN = 0xc000,  // the root heap's largest free block kept after a load
-    SETTLE = 30, RETRY = 20,  // frames drawn before the arenas are cut / before a refused model is tried again
+    SETTLE = 30, RETRY = 20,  // frames drawn before the palettes are cut / before a refused model is tried again
     LEAVES = 8, COVER = 64,
 };
 
@@ -109,8 +113,8 @@ static u32 footprint(FtrFp *fp, u16 *item) {
 // --- the model cache
 struct Slot {
     u16 model;  // 0xffff: free
-    u8 arena, dist;
-    u32 off, size;  // in the arena
+    u8 dist;
+    u32 off, size;  // in the port's texture memory
     u32 used, frame;  // the access tick, the frame last drawn
     void *arc;  // the model's file (root heap): the model is bound inside it
 };
@@ -120,8 +124,7 @@ static struct {
     FieldObjectManager *owner;
     u32 frame, tick, retry, negUntil, plttBase;
     u16 negModel;
-    int claimed, px, pz;
-    u32 arenaBase[ARENAS], arenaSize[ARENAS];
+    int claimed, ready, px, pz;
 } C;
 
 static void slot_free(Slot *s) {
@@ -137,69 +140,54 @@ static void cache_reset(FieldObjectManager *owner) {
     C.negModel = 0xffff;
 }
 
-// Cuts the arenas and the palette block from the game's allocator (its regions' free ends, as TexVram_AllocNormal
-// takes them), each region left TEX_RESERVE.
+// The palette block from the game's allocator (its end moved, as PlttVram_AllocRaw does), once the town has loaded;
+// the textures' memory is free (no bank in slot 3)
 static void claim_vram(void) {
     C.claimed = 1;
     u32 need = SLOTS * PLTT_SLOT;
-    if (sPlttVramSize - sPlttVramUsed < need + PLTT_RESERVE) return;
+    if (!gpu3d_port_slot_free() || sPlttVramSize - sPlttVramUsed < need + PLTT_RESERVE) return;
     C.plttBase = sPlttVramUsed;
     sPlttVramUsed += need;
-    u32 *lo[4] = {&sTexVramTexelBLo, &sTexVramIdxBLo, &sTexVramTexelALo, &sTexVramIdxALo};
-    u32 *hi[4] = {&sTexVramTexelBHi, &sTexVramIdxBHi, &sTexVramTexelAHi, &sTexVramIdxAHi};
-    for (int a = 0; a < ARENAS; a++) {
-        int r = 0;
-        for (int k = 1; k < 4; k++)
-            if (*hi[k] - *lo[k] > *hi[r] - *lo[r]) r = k;
-        u32 avail = *hi[r] - *lo[r];
-        if (avail < MIN_ARENA + TEX_RESERVE) break;
-        u32 size = (avail - TEX_RESERVE) & ~(u32)(ALIGN - 1);
-        if (size > MAX_ARENA) size = MAX_ARENA;
-        *hi[r] -= size;
-        C.arenaBase[a] = *hi[r];
-        C.arenaSize[a] = size;
-    }
+    C.ready = 1;
 }
 
-static int arena_gap(int a, u32 size) {  // first fit: the offset, -1 if none
+static int gap(u32 size) {  // first fit: the offset, -1 if none
     u32 pos = 0;
     for (int moved = 1; moved;) {
-        if (pos + size > C.arenaSize[a]) return -1;
+        if (pos + size > PORT_SIZE) return -1;
         moved = 0;
         for (int i = 0; i < SLOTS; i++) {
             Slot *s = &sSlot[i];
-            if (s->model != 0xffff && s->arena == a && s->off < pos + size && pos < s->off + s->size)
+            if (s->model != 0xffff && s->off < pos + size && pos < s->off + s->size)
                 pos = s->off + s->size, moved = 1;
         }
     }
     return (int)pos;
 }
 // a slot to give up for a model at distance dist: not drawn this frame nor the last (the least recently used), else
-// one clearly farther away; -1 if none
-static int victim(u32 dist) {
+// (far) one clearly farther away; -1 if none
+static int victim(u32 dist, int far_) {
     int v = -1;
     u32 best = 0xffffffff, far = dist + 2;
     for (int i = 0; i < SLOTS; i++)
         if (sSlot[i].model != 0xffff && sSlot[i].frame + 1 < C.frame && sSlot[i].used < best) best = sSlot[i].used, v = i;
-    if (v >= 0) return v;
+    if (v >= 0 || !far_) return v;
     for (int i = 0; i < SLOTS; i++)
         if (sSlot[i].model != 0xffff && sSlot[i].dist > far) far = sSlot[i].dist, v = i;
     return v;
 }
-static int pick_slot(u32 texSize, u32 dist) {  // a free slot with room in an arena (arena / off / size set), or -1
+static int pick_slot(u32 texSize, u32 dist, int far_) {  // a free slot with room (off / size set), or -1
     u32 size = (texSize + ALIGN - 1) & ~(u32)(ALIGN - 1);
     for (;;) {
         int f = -1;
         for (int i = 0; i < SLOTS && f < 0; i++)
             if (sSlot[i].model == 0xffff) f = i;
-        for (int a = 0; f >= 0 && a < ARENAS; a++) {
-            int off = C.arenaSize[a] ? arena_gap(a, size) : -1;
-            if (off >= 0) {
-                sSlot[f].arena = (u8)a, sSlot[f].off = (u32)off, sSlot[f].size = size;
-                return f;
-            }
+        int off = f >= 0 ? gap(size) : -1;
+        if (off >= 0) {
+            sSlot[f].off = (u32)off, sSlot[f].size = size;
+            return f;
         }
-        int v = victim(dist);
+        int v = victim(dist, far_);
         if (v < 0) return -1;
         slot_free(&sSlot[v]);
     }
@@ -296,8 +284,12 @@ static int load_model(u16 model, u32 dist) {
     void *tex = NNS_G3dGetTex(texFile);
     int s = -1;
     if (tex && NNS_G3dTex4x4GetRequiredSize(tex) == 0 && NNS_G3dPlttGetRequiredSize(tex) <= PLTT_SLOT) {
-        tex_halve((u8 *)tex);
-        s = pick_slot(NNS_G3dTexGetRequiredSize(tex), dist);
+        // (full size while there is room or a model out of view to give up; else halved, giving up farther ones)
+        s = pick_slot(NNS_G3dTexGetRequiredSize(tex), dist, 0);
+        if (s < 0) {
+            tex_halve((u8 *)tex);
+            s = pick_slot(NNS_G3dTexGetRequiredSize(tex), dist, 1);
+        }
     }
     void *arc = s >= 0 ? File_LoadAlloc(ap, gRootHeap, 4, 0) : 0;
     u8 *set = 0;
@@ -314,14 +306,17 @@ static int load_model(u16 model, u32 dist) {
         return -1;
     }
     Slot *sl = &sSlot[s];
+    // the texels into the port's memory as NNS_G3dTexLoad would into VRAM (the key, the data, the "loaded" flag)
     u32 texSize = NNS_G3dTexGetRequiredSize(tex), plttSize = NNS_G3dPlttGetRequiredSize(tex);
-    u32 texAddr = C.arenaBase[sl->arena] + sl->off, plttAddr = C.plttBase + (u32)s * PLTT_SLOT;
-    Gfx3d_LoadTexWithKeys(tex, (texSize >> 4) << 16 | (texAddr >> 3 & 0xffff), 0);
+    u32 texAddr = PORT_SLOT + sl->off, plttAddr = C.plttBase + (u32)s * PLTT_SLOT;
+    NNS_G3dTexSetTexKey(tex, (texSize >> 4) << 16 | (texAddr >> 3 & 0xffff), 0);
+    gpu3d_port_slot_write(sl->off, (u8 *)tex + *(u32 *)((u8 *)tex + 0x14), texSize);
+    *(u16 *)((u8 *)tex + 0x10) |= 1;
     Gfx3d_LoadPlttWithKey(tex, (plttSize >> 3) << 16 | (plttAddr >> 3 & 0xffff));
     void *mdl = set + *(u32 *)(set + *(u16 *)(set + 0xe) + 0xc);  // (the set's first model)
     NNS_G3dBindMdlTex(mdl, tex);
     NNS_G3dBindMdlPltt(mdl, tex);
-    mdl_tex_mag((u8 *)mdl);
+    mdl_tex_mag((u8 *)mdl);  // (a halved texture's coordinates scaled)
     Heap_Free(gRootHeap, texFile);  // (the binding copied what the materials need)
     sMdl[s].resMdl = (NNSG3dResMdl *)mdl;
     sMdl[s].initRenderObj();
@@ -379,7 +374,7 @@ extern "C" int Port_FtrDraw(void *fo, unsigned short *cell, int x, int z, void *
         if (C.frame < C.retry || (model == C.negModel && C.frame < C.negUntil)) return FALSE;
         if (!C.claimed) claim_vram();
         C.retry = C.frame + 1;
-        if (!C.arenaSize[0] || (s = load_model(model, dist)) < 0) {
+        if (!C.ready || (s = load_model(model, dist)) < 0) {
             C.negModel = model, C.negUntil = C.frame + RETRY;
             return FALSE;
         }
