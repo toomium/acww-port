@@ -41,6 +41,7 @@ static const char *const kScales[] = {"1x", "2x", "3x", "4x"};
     {"Play", "Bell bags stack", "ACWW_BELL_STACK", "A Bell bag picked up joins one in your pockets.", 0, 1, 0, 0, 0, 0},        \
     {"Play", "Shake trees with tools", "ACWW_TOOL_SHAKE", "A with the net or the fishing rod shakes the tree ahead.", 0, 1, 0, 0, 0, 0}, \
     {"Style", "Change my look", "ACWW_LOOK", "The phone upstairs changes your skin tone, shoes and socks.", 0, 1, 0, 0, 0, 0}, \
+    {"Style", "Transparent patterns", "ACWW_PATTERN_ALPHA", "L and R in the pattern editor reach a see-through colour.", 0, 1, 0, 0, 0, 0}, \
     {"Town", "Several items for Blathers", "ACWW_MUSEUM_BULK", "In his list X marks items; he then takes them one by one.", 0, 1, 0, 0, 0, 0}, \
     {"Town", "Nook's without multiplayer", "ACWW_NOOK_SOLO", "Nookington's and Nook's sales without a second player.", 0, 1, 0, 0, 0, 0}, \
     {"Town", "Monkeys move in", "ACWW_MONKEYS", "Champ, Nana, Simon, Tammi, Monty and Elise can move in.", 0, 1, 0, 0, 0, 0}
@@ -103,6 +104,7 @@ ROW_ON(port_new_leaf_controls, "ACWW_NL_CONTROLS")
 ROW_ON(port_bell_stack, "ACWW_BELL_STACK")
 ROW_ON(port_tool_shake, "ACWW_TOOL_SHAKE")
 ROW_ON(port_look, "ACWW_LOOK")
+ROW_ON(port_pattern_alpha, "ACWW_PATTERN_ALPHA")
 ROW_ON(port_museum_bulk, "ACWW_MUSEUM_BULK")
 ROW_ON(port_nook_solo, "ACWW_NOOK_SOLO")
 ROW_ON(port_monkeys, "ACWW_MONKEYS")

@@ -69,6 +69,11 @@ unsigned Port_LookPhoneNext(int waking, int t);  // the message choice t of that
 void Port_LookPhoneMessage(unsigned msg);      // a phone message opens: its reply's change made
 unsigned Port_LookTanFloor(void *player, unsigned tan);  // a faded tan (a PlayerData's): not below the tone chosen
 void Port_LookBodyLoaded(void *actor);         // a PlayerActor's body model just loaded: its shoes and socks coloured
+// "Transparent patterns": in the pattern editor L and R reach colour 0 (black in every palette, never used by the game),
+// and the player's patterns are textures with colour 0 transparent: the ground shows through a pattern laid on it, an
+// umbrella gets holes; worn clothes stay black there (src/ov123, src/main/unk_02070560.cpp; the textures are made when
+// a scene loads, so after a change of the option the next scene shows it)
+int port_pattern_alpha(void);
 // The port's own messages, served before a BMG file is read (src/main/unk_020a6974.cpp BmgReader::loadMessage): 1 when
 // the reader (a BmgReader, with its path and index set) got one
 int Port_BmgMessage(void *reader);
