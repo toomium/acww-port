@@ -16,6 +16,7 @@
 #include "port_options.h"
 #include "gfx/Mtx43.h"
 #include "gfx/CachedModel.h"
+#include "gfx/ModelAnim.h"
 #include "sys/Heap.h"
 #include "proto/main/unk_02063f3c.h"
 #include "nitro/fs.h"
@@ -42,7 +43,8 @@ void NNS_G3dTexSetTexKey(void *tex, u32 texKey, u32 tex4x4Key);
 BOOL Gfx3d_LoadPlttWithKey(void *tex, u32 plttKey);
 s32 Str_SPrintf(char *buf, const char *fmt, ...);
 void Mtx43_RotateY(Mtx43 *m, s32 angle);
-void FieldObj_DrawModel(FieldObjectManager *o, CachedModel *p, Mtx43 m);
+s16 SceneLights_GetRoomColor(void);
+void NNS_G3dMdlSetMdlEmiAll(NNSG3dResMdl *mdl, u16 emi);
 u16 *BlockMap_GetItemPtr(BlockMap *g, s32 hx, s32 hy, s32 lx, s32 ly, u8 layer);
 FtrFp *FtrFootprint_Init(FtrFp *p, u16 *item);
 s32 FtrFootprint_GetTileCount(FtrFp *p);
@@ -56,6 +58,17 @@ BOOL FS_CloseFile(FSFile *f);
 extern BlockMap *gSceneBlockMap;
 extern u32 sPlttVramUsed, sPlttVramSize;  // (src/main/unk_020b7f7c.cpp)
 int gpu3d_port_slot_free(void);  // (gpu3d_tex_uploads.h)
+s32 FtrInfo_GetDmaUnk02(s32 n);  // (the furniture's behaviour kind: 1 animates on its own, FtrBasic)
+u8 *func_021065dc(u8 *p);  // (an animation file's set, then its animation i: bca, bma, bva, bta, btp; FtrModelRes)
+u8 *func_021065f8(u8 *p, u32 i);
+u8 *func_02106618(u8 *p);
+u8 *func_02106634(u8 *p, u32 i);
+u8 *func_02106788(u8 *p);
+u8 *func_021067a4(u8 *p, u32 i);
+u8 *func_02106654(u8 *p);
+u8 *func_02106670(u8 *p, u32 i);
+u8 *func_02106690(u8 *p);
+u8 *func_021066ac(u8 *p, u32 i);
 
 void gpu3d_port_slot_write(u32 off, const void *src, u32 len);
 }
@@ -154,9 +167,15 @@ struct Slot {
     u32 off, size;  // in the port's texture memory
     u32 used, frame;  // the access tick, the frame last drawn
     void *arc;  // the model's file (root heap): the model is bound inside it
+    void *tex;  // its texture file, kept for a texture pattern animation (else freed once bound)
 };
 static Slot sSlot[SLOTS];
 static CachedModel sMdl[SLOTS];
+// A furniture that animates on its own indoors (behaviour kind 1, FtrBasic: an aquarium, a fan) loops its animations
+// outdoors too, as FtrActor::initAnims sets them up: joints (bca), materials (bma), visibility (bva), texture SRT (bta),
+// texture patterns (btp); their objects in the root heap
+enum { ANIMS = 5 };
+static ModelAnim sAnim[SLOTS][ANIMS];
 static struct {
     FieldObjectManager *owner;
     u32 frame, tick, retry, negUntil, plttBase;
@@ -166,9 +185,33 @@ static struct {
 static int sScanned = -1;  // (the option's state the town map was put right for, -1: not yet in this town)
 
 static void slot_free(Slot *s) {
+    for (int k = 0; k < ANIMS; k++) {
+        ModelAnim *a = &sAnim[s - sSlot][k];
+        if (a->anmObj) Heap_Free(gRootHeap, a->anmObj);
+        a->anmObj = 0, a->resMdl = 0;
+    }
     if (s->arc) Heap_Free(gRootHeap, s->arc);
-    s->arc = 0;
+    if (s->tex) Heap_Free(gRootHeap, s->tex);
+    s->arc = s->tex = 0;
     s->model = 0xffff;
+}
+// the animations of slot s's model (its archive mounted): set up looping from frame 0, as FtrBasic's (kind 1)
+static void anims_init(int s, void *tex) {
+    static const char *const kNames[ANIMS] = {"FTR:a/bca/bca0", "FTR:a/bma/bma0", "FTR:a/bva/bva0", "FTR:a/bta/bta0",
+                                              "FTR:a/btp/btp0"};
+    NNSG3dResMdl *mdl = sMdl[s].resMdl;
+    for (int k = 0; k < ANIMS; k++) {
+        u8 *h = (u8 *)NNS_FndGetArchiveFileByName(kNames[k]);
+        if (!h || gRootHeap->getMaxFreeBlockSize() < HEAP_MIN) continue;
+        u8 *r = k == 0 ? func_021065f8(func_021065dc(h), 0) : k == 1 ? func_02106634(func_02106618(h), 0) :
+                k == 2 ? func_021067a4(func_02106788(h), 0) : k == 3 ? func_02106670(func_02106654(h), 0) :
+                         func_021066ac(func_02106690(h), 0);
+        ModelAnim *a = &sAnim[s][k];
+        if (!r || !(k == 0 || k == 2 ? a->allocJointAnm(mdl, gRootHeap) : a->allocMatAnm(mdl, gRootHeap))) continue;
+        if (k == 4) a->initWithTex(r, tex, 0, 0x1000, 0);
+        else a->init(r, 0, 0x1000, 0);
+        a->addToRenderObj(sMdl[s].getRenderObj());
+    }
 }
 static void cache_reset(FieldObjectManager *owner) {
     for (int i = 0; i < SLOTS; i++) slot_free(&sSlot[i]);
@@ -331,12 +374,10 @@ static int load_model(u16 model, u32 dist) {
     }
     void *arc = s >= 0 ? File_LoadAlloc(ap, gRootHeap, 4, 0) : 0;
     u8 *set = 0;
-    if (arc) {
-        NNSFndArchive blk;
-        if (NNS_FndMountArchive(&blk, "FTR", arc)) {
-            set = (u8 *)NNS_G3dGetMdlSet(NNS_FndGetArchiveFileByName("FTR:a/bmd/bmd0"));
-            NNS_FndUnmountArchive(&blk);
-        }
+    NNSFndArchive blk;
+    if (arc && NNS_FndMountArchive(&blk, "FTR", arc)) {
+        set = (u8 *)NNS_G3dGetMdlSet(NNS_FndGetArchiveFileByName("FTR:a/bmd/bmd0"));
+        if (!set) NNS_FndUnmountArchive(&blk);
     }
     if (!set) {
         if (arc) Heap_Free(gRootHeap, arc);
@@ -355,11 +396,15 @@ static int load_model(u16 model, u32 dist) {
     NNS_G3dBindMdlTex(mdl, tex);
     NNS_G3dBindMdlPltt(mdl, tex);
     mdl_tex_mag((u8 *)mdl);  // (a halved texture's coordinates scaled)
-    Heap_Free(gRootHeap, texFile);  // (the binding copied what the materials need)
     sMdl[s].resMdl = (NNSG3dResMdl *)mdl;
     sMdl[s].initRenderObj();
+    BOOL pattern = NNS_FndGetArchiveFileByName("FTR:a/btp/btp0") != 0;
+    if (FtrInfo_GetDmaUnk02(model) == 1) anims_init(s, tex);
+    NNS_FndUnmountArchive(&blk);
     sl->model = model;
     sl->arc = arc;
+    if (sAnim[s][4].anmObj && pattern) sl->tex = texFile;  // (a texture pattern switches between its textures)
+    else Heap_Free(gRootHeap, texFile);  // (the binding copied what the materials need)
     return s;
 }
 
@@ -374,6 +419,12 @@ extern "C" void Port_FtrBeginDraw(void *fo) {
     if (!on) return;
     C.frame++;
     leaf_purge();
+    for (int i = 0; i < SLOTS; i++)  // (the animations a frame on, as FtrActor's)
+        for (int k = 0; sSlot[i].model != 0xffff && k < ANIMS; k++)
+            if (sAnim[i][k].anmObj) {
+                sAnim[i][k].step();
+                *(s32 *)sAnim[i][k].anmObj = sAnim[i][k].curFrame;  // (NNSG3dAnmObj::frame)
+            }
     Actor *p = (Actor *)PlayerActor_GetActor(4);
     C.px = C.pz = -1000;
     if (p) FieldPos_ToUnit(&C.px, &C.pz, &p->position);
@@ -418,7 +469,11 @@ extern "C" int Port_FtrDraw(void *fo, unsigned short *cell, int x, int z, void *
     if (fp.kind == 2)  // (a 2x2 piece stands on the corner its squares share: half a square on in x and z)
         for (int i = 0; i < 3; i++) t.m[9 + i] += t.m[i] + t.m[6 + i];
     if (*cell & 3) Mtx43_RotateY(&t, (*cell & 3) << 14);
-    FieldObj_DrawModel(o, &sMdl[s], t);
+    // (as FieldObj_DrawModel, but through the render object: its joints and animations, which drawShapesDirect, the
+    // town's way for its one-joint icons, leaves out)
+    *(Mtx43 *)sMdl[s].unk_64 = t;
+    sMdl[s].drawScaled(NULL);
+    NNS_G3dMdlSetMdlEmiAll(sMdl[s].resMdl, SceneLights_GetRoomColor());
     return TRUE;
 }
 
