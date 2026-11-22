@@ -40,7 +40,7 @@ static const char *const kScales[] = {"1x", "2x", "3x", "4x"};
     {"Play", "Stacked fruit", "ACWW_STACK_FRUIT", "Up to 9 of a fruit in one pocket.", 0, 1, 0, 0, 0, 0},                       \
     {"Play", "Bell bags stack", "ACWW_BELL_STACK", "A Bell bag picked up joins one in your pockets.", 0, 1, 0, 0, 0, 0},        \
     {"Play", "Shake trees with tools", "ACWW_TOOL_SHAKE", "A with the net or the fishing rod shakes the tree ahead.", 0, 1, 0, 0, 0, 0}, \
-    {"Play", "Change my look", "ACWW_LOOK", "The phone upstairs changes your skin tone, shoes and socks.", 0, 1, 0, 0, 0, 0}, \
+    {"Style", "Change my look", "ACWW_LOOK", "The phone upstairs changes your skin tone, shoes and socks.", 0, 1, 0, 0, 0, 0}, \
     {"Town", "Several items for Blathers", "ACWW_MUSEUM_BULK", "In his list X marks items; he then takes them one by one.", 0, 1, 0, 0, 0, 0}, \
     {"Town", "Nook's without multiplayer", "ACWW_NOOK_SOLO", "Nookington's and Nook's sales without a second player.", 0, 1, 0, 0, 0, 0}, \
     {"Town", "Monkeys move in", "ACWW_MONKEYS", "Champ, Nana, Simon, Tammi, Monty and Elise can move in.", 0, 1, 0, 0, 0, 0}
@@ -334,7 +334,7 @@ static void draw_hand(uint32_t *px, int x, int y) {
 
 // The page's tabs: the rows' groups, in the table's order. The cursor is on a row of the tab shown (sCursor 0..), or
 // on the tabs themselves (-1), where left and right go to the next tab.
-enum { MAXTAB = 4, MAXROW = 4 };
+enum { MAXTAB = 4, MAXROW = 4 };  // (4 rows fill the panel above the description: a fifth row of a tab is not shown)
 static const char *sTabName[MAXTAB];
 static int sTabs, sTab;
 static int tab_rows(int t, int *rows) {  // the option indices of tab t's rows; their count
