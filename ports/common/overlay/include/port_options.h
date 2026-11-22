@@ -70,9 +70,9 @@ void Port_LookPhoneMessage(unsigned msg);      // a phone message opens: its rep
 unsigned Port_LookTanFloor(void *player, unsigned tan);  // a faded tan (a PlayerData's): not below the tone chosen
 void Port_LookBodyLoaded(void *actor);         // a PlayerActor's body model just loaded: its shoes and socks coloured
 // "Transparent patterns": in the pattern editor L and R reach colour 0 (black in every palette, never used by the game),
-// and the player's patterns are textures with colour 0 transparent: the ground shows through a pattern laid on it, an
-// umbrella gets holes; worn clothes stay black there (src/ov123, src/main/unk_02070560.cpp; the textures are made when
-// a scene loads, so after a change of the option the next scene shows it)
+// and a pattern laid on the ground shows the ground through it (its model's materials get the TEXIMAGE bit "colour 0
+// transparent"; the texture stays as it was: wallpaper, carpet, clothes keep colour 0 black). src/ov123,
+// src/main/unk_02053848.cpp; the models are bound when the town loads, so a change of the option shows from the next one
 int port_pattern_alpha(void);
 // "Furniture outdoors": furniture dropped in town drawn as its 3D model, turned the way the player faced, solid on all
 // its squares (modern/port/outdoor_ftr.cpp; src/ov003/unk_ov003_022192b4.cpp, src/main/unk_02041e00.cpp). The squares a

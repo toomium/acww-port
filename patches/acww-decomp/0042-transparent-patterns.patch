@@ -5,54 +5,47 @@ From AC:WW+ (github.com/migueliranzo/acww-plus, MIT). Colour 0 of a pattern is b
 never uses it (the editor offers 1-15). With the option:
 - the pattern editor's L and R reach it (L: 1, 0, 15; R: 15, 0, 1; PatternEditorMenu::cycleColorByShoulder), its
   marker off the screen as AC:WW+'s;
-- the player's 32 pattern textures (PatternTexCache::createTextures) get the TEXIMAGE bit "palette colour 0
-  transparent" before they are loaded, so what is behind shows through colour 0. Worn clothes are drawn from the
-  pixels into the body texture and stay black there. The textures are made when a scene loads: a change of the option
-  shows from the next scene on.
+- a pattern laid on the ground shows the ground through colour 0: the field's pattern models
+  (CachedModel::loadWithSharedTex) get the TEXIMAGE bit "palette colour 0 transparent" in their materials as they
+  bind the pattern's texture. The texture itself stays as it was, so a room's wallpaper or carpet made from the
+  pattern, the pattern furniture and worn clothes keep colour 0 black (AC:WW+ set the bit in the texture: walls and
+  floors with holes). The models are bound when the town loads: a change of the option shows from the next scene on.
 Off, the game's.
 ---
- src/main/unk_02070560.cpp        | 15 +++++++++++++++
+ src/main/unk_02053848.cpp        | 12 ++++++++++++
  src/ov123/unk_ov123_02291f60.cpp | 15 +++++++++++++++
- 2 files changed, 30 insertions(+)
+ 2 files changed, 27 insertions(+)
 
-diff --git a/src/main/unk_02070560.cpp b/src/main/unk_02070560.cpp
-index a26fe00..f58b940 100644
---- a/src/main/unk_02070560.cpp
-+++ b/src/main/unk_02070560.cpp
-@@ -1,4 +1,7 @@
- #include "gfx/TexPatVramAnim.h"
+diff --git a/src/main/unk_02053848.cpp b/src/main/unk_02053848.cpp
+index 28e9619..304de23 100644
+--- a/src/main/unk_02053848.cpp
++++ b/src/main/unk_02053848.cpp
+@@ -27,6 +27,10 @@ struct NNSG3dResJntAnm {
+ 
+ 
+ #include "gfx/CachedModel.h"
++#include "gfx/G3dMatData.h"
 +#ifdef ENHANCED_PORT
 +#include "port_options.h"
 +#endif
- #include "host_labels.h"
- #include "host_shared_calls.h"
- #include "gfx/TexPatVramUploader.h"
-@@ -466,6 +469,15 @@ extern "C" void PatternTexKeys_Clear(PatternTexKeys *p) {
-         for (j = 0; j < 8; j++) sPlayerPatternTexKeys[i][j] = 0;
-     for (j = 0; j < 8; j++) sAblePatternTexKeys[j] = 0;
- }
+ // included here, not at the top: the vtable emission order (CachedModel before ModelSet) follows declaration order
+ #include "gfx/ModelSet.h"
+ #include "gfx/AnimModel.h"
+@@ -169,6 +173,14 @@ BOOL CachedModel::loadWithSharedTex(void *a, s32 player, s32 pattern) {
+     void *r = ((PatternTexCache *)PatternTexCache_Get())->getPlayerTexKey(player, pattern);
+     NNS_G3dForceBindMdlTex(resMdl, r, 0, 0);
+     NNS_G3dForceBindMdlPltt(resMdl, r, 0, 0);
 +#ifdef ENHANCED_PORT
-+// "Transparent patterns": every texture of a TEX0 resource with the TEXIMAGE bit "palette colour 0 transparent" (29),
-+// before it is loaded (the texture cache copies the parameter, so a pattern redrawn after an edit keeps it)
-+static void texColor0Transparent(u8 *tex) {
-+    u8 *dict = tex + *(u16 *)(tex + 0x0e);
-+    u8 *entry = dict + *(u16 *)(dict + 6);
-+    for (u32 i = 0; i < dict[1]; i++) *(u32 *)(entry + 4 + i * *(u16 *)entry) |= 1u << 29;
-+}
++    if (port_pattern_alpha()) {  // "Transparent patterns": the ground through a laid pattern's colour 0 (TEXIMAGE bit 29)
++        u8 *mat = (u8 *)resMdl + *(u32 *)((u8 *)resMdl + 8);  // (the materials: their dictionary at +4)
++        u8 *ent = mat + 4 + *(u16 *)(mat + 4 + 6);
++        for (u32 i = 0; i < mat[4 + 1]; i++)
++            ((G3dMatData *)(mat + *(u32 *)(ent + 4 + *(u16 *)ent * i)))->texImageParam |= 1u << 29;
++    }
 +#endif
- void PatternTexCache::createTextures() {
-     ClothTexStorage *a = (ClothTexStorage *)Mem_Alloc(sizeof(ClothTexStorage));
-     ClothTexStorage *b = (ClothTexStorage *)Mem_Alloc(sizeof(ClothTexStorage));
-@@ -497,6 +509,9 @@ void PatternTexCache::createTextures() {
-                 q = (u16 *)ClothTex_GetPlttData(b);
-                 sp = (u16 *)e->getInfo()->getPaletteData();
-                 for (k2 = 0; k2 < 0x10; k2++) *q++ = *sp++;
-+#ifdef ENHANCED_PORT
-+                if (port_pattern_alpha()) texColor0Transparent((u8 *)ClothTex_GetTex(b));
-+#endif
-                 if (Gfx3d_LoadTexAndPltt((NNSG3dResTex *)ClothTex_GetTex(b), NULL)) {
-                     row[j] = (u8 *)ResCache_GetTex(ClothTex_GetTex(b), 0x4e554c4c);
-                 }
+     Heap_Free(heap, h);
+     initRenderObj();
+     return TRUE;
 diff --git a/src/ov123/unk_ov123_02291f60.cpp b/src/ov123/unk_ov123_02291f60.cpp
 index 8b4f18b..57f24a2 100644
 --- a/src/ov123/unk_ov123_02291f60.cpp
