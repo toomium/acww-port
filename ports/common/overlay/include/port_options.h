@@ -76,7 +76,7 @@ void Port_LookBodyLoaded(void *actor);         // a PlayerActor's body model jus
 int port_pattern_alpha(void);
 // "Furniture outdoors": furniture dropped in town drawn as its 3D model, turned the way the player faced, solid on all
 // its squares (modern/port/outdoor_ftr.cpp; src/ov003/unk_ov003_022192b4.cpp, src/main/unk_02041e00.cpp). The squares a
-// piece of 2 or 4 covers hold 0xf031 in the save: with the option off they stay blocked until it is on again.
+// piece of 2 or 4 covers hold 0xf031 (also in the save); the town map is put right when a town loads (option off: none).
 int port_outdoor_ftr(void);
 void Port_FtrBeginDraw(void *fieldObjects);  // FieldObj_DrawUnits starts a frame
 void Port_FtrRelease(void);                  // the field's objects are deleted (the scene ends)
@@ -86,6 +86,7 @@ unsigned short Port_FtrDropItem(unsigned short item);  // an item about to be dr
 void Port_FtrDropDone(void);
 int Port_FtrDropFits(void *checkFreeUnit, unsigned kind, void *map, int x, int z, void *from);  // all its squares free
 void Port_FtrTreeDrop(int x, int z, unsigned short item);  // a tree dropped item on unit (x, z)
+void Port_FtrSetUnit(int x, int z, unsigned short old, unsigned short item);  // Field_SetUnitItem changed unit (x, z)
 // The port's own messages, served before a BMG file is read (src/main/unk_020a6974.cpp BmgReader::loadMessage): 1 when
 // the reader (a BmgReader, with its path and index set) got one
 int Port_BmgMessage(void *reader);

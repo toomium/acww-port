@@ -21,10 +21,10 @@
 #include "nitro/fs.h"
 #include "sys/NNSFndArchive.h"
 #include "actor/Actor.h"
+#include "town/BlockMap.h"
 #include "proto/autoload_2/unk_020e8558.h"
 
 class FieldObjectManager;
-class BlockMap;
 struct FtrFp { s32 kind, dir; };  // (FtrFootprint_*: the footprint, 0 1x1, 1 2x1, 2 2x2, and the facing)
 struct FtrTile { s16 x, z; };
 extern "C" {
@@ -66,7 +66,7 @@ enum {
     PORT_SLOT = 0x60000, PORT_SIZE = 0x20000, PLTT_RESERVE = 0x400,
     HEAP_MIN = 0xc000,  // the root heap's largest free block kept after a load
     SETTLE = 30, RETRY = 20,  // frames drawn before the palettes are cut / before a refused model is tried again
-    LEAVES = 8, COVER = 64,
+    LEAVES = 8,
 };
 
 static BOOL is_ftr(u16 v) { return v >= FTR_LO && v < FTR_END; }
@@ -76,17 +76,13 @@ static u16 *tile(s32 x, s32 z) {
 }
 static u16 key_of(s32 x, s32 z) { return (u16)((x & 0xff) | (z & 0xff) << 8); }
 
-// --- the squares: tree drops kept as leaves, the squares the pieces drawn cover (this frame's and the last's: a
-// marker is written or cleared by what they say; each entry counts while its anchor still holds furniture)
+// --- the squares. A piece's other squares hold 0xf031 (the rooms' "covered by furniture"): written when the game puts
+// furniture on the town map (Field_SetUnitItem: dropped, a tree's drop landing), cleared when it is taken away, the whole
+// map put right when the town loads (an older save, the option changed: off, no 0xf031 is left in town, where the game
+// never has one). Tree drops stay leaves (RAM only, as AC:WW+'s): noted when the tree drops them, forgotten once picked up.
 static u16 sLeaf[LEAVES];  // unit keys + 1 (0: free)
 static u8 sLeafLanded[LEAVES], sLeafNext;  // (the drop is put on the square some frames later)
-static struct { u16 sq, anchor; } sCover[2][COVER];
-static int sCoverN[2], sCoverCur, sCoverValid;
 
-static BOOL anchor_live(u16 k) {
-    u16 *t = tile(k & 0xff, k >> 8);
-    return t && is_ftr(*t);
-}
 static int leaf_find(u16 k) {
     for (int i = 0; i < LEAVES; i++)
         if (sLeaf[i] == k + 1) return i;
@@ -95,19 +91,60 @@ static int leaf_find(u16 k) {
 static void leaf_purge(void) {  // (leaves picked up: once their furniture was there)
     for (int i = 0; i < LEAVES; i++)
         if (sLeaf[i]) {
-            if (anchor_live((u16)(sLeaf[i] - 1))) sLeafLanded[i] = 1;
+            u16 k = (u16)(sLeaf[i] - 1), *t = tile(k & 0xff, k >> 8);
+            if (t && is_ftr(*t)) sLeafLanded[i] = 1;
             else if (sLeafLanded[i]) sLeaf[i] = 0;
         }
-}
-static u16 cover_anchor(u16 k) {  // the anchor (unit key + 1) of a drawn piece covering square k, 0 if none
-    for (int b = 0; b < 2; b++)
-        for (int i = 0; i < sCoverN[b]; i++)
-            if (sCover[b][i].sq == k && anchor_live(sCover[b][i].anchor)) return (u16)(sCover[b][i].anchor + 1);
-    return 0;
 }
 static u32 footprint(FtrFp *fp, u16 *item) {
     FtrFootprint_Init(fp, item);
     return fp->kind >= 0 && fp->kind < 3 ? (u32)FtrFootprint_GetTileCount(fp) : 1;
+}
+// furniture standing at (x, z) as a piece (not a tree's leaf, not buried)
+static BOOL solid_ftr(s32 x, s32 z) {
+    u16 *t = tile(x, z);
+    return t && is_ftr(*t) && leaf_find(key_of(x, z)) < 0 && !TownBlockMap_IsBuried(gSceneBlockMap, x, z);
+}
+// a piece other than the one at (ax, az) covering square (x, z) (footprints reach one square: 2x1, 2x2)
+static BOOL covered_by_other(s32 x, s32 z, s32 ax, s32 az) {
+    for (s32 dz = -1; dz <= 1; dz++)
+        for (s32 dx = -1; dx <= 1; dx++) {
+            s32 px = x + dx, pz = z + dz;
+            if ((px == ax && pz == az) || !solid_ftr(px, pz)) continue;
+            FtrFp fp;
+            u32 n = footprint(&fp, tile(px, pz));
+            for (u32 i = 1; i < n; i++) {
+                FtrTile *t = FtrFootprint_GetTileOffset(&fp, i);
+                if (px + t->x == x && pz + t->z == z) return TRUE;
+            }
+        }
+    return FALSE;
+}
+// the other squares of the piece `item` at (x, z): marked (mark) or, unless another piece covers them, cleared
+static void squares(u16 item, s32 x, s32 z, BOOL mark) {
+    FtrFp fp;
+    u32 n = footprint(&fp, &item);
+    for (u32 i = 1; i < n; i++) {
+        FtrTile *t = FtrFootprint_GetTileOffset(&fp, i);
+        u16 *q = tile(x + t->x, z + t->z);
+        if (!q) continue;
+        if (mark && *q == EMPTY) *q = COVERED;
+        else if (!mark && *q == COVERED && !covered_by_other(x + t->x, z + t->z, x, z)) *q = EMPTY;
+    }
+}
+// the town map put right: every piece's squares marked (on), every 0xf031 that no piece covers cleared (off: all)
+static void rescan(BOOL on) {
+    BlockMap *g = gSceneBlockMap;
+    if (!g) return;
+    s32 w = g->width * 16, h = g->height * 16;
+    for (s32 z = 0; z < h; z++)
+        for (s32 x = 0; x < w; x++) {
+            u16 *t = tile(x, z);
+            if (t && *t == COVERED && (!on || !covered_by_other(x, z, -1, -1))) *t = EMPTY;
+        }
+    for (s32 z = 0; on && z < h; z++)
+        for (s32 x = 0; x < w; x++)
+            if (solid_ftr(x, z)) squares(*tile(x, z), x, z, TRUE);
 }
 
 // --- the model cache
@@ -126,6 +163,7 @@ static struct {
     u16 negModel;
     int claimed, ready, px, pz;
 } C;
+static int sScanned = -1;  // (the option's state the town map was put right for, -1: not yet in this town)
 
 static void slot_free(Slot *s) {
     if (s->arc) Heap_Free(gRootHeap, s->arc);
@@ -327,15 +365,14 @@ static int load_model(u16 model, u32 dist) {
 
 // --- the game's calls (include/port_options.h)
 
-// FieldObj_DrawUnits starts: a new frame
+// FieldObj_DrawUnits starts: a new frame (the first in a town, or the option changed: the town map put right)
 extern "C" void Port_FtrBeginDraw(void *fo) {
     FieldObjectManager *o = (FieldObjectManager *)fo;
-    if (!port_outdoor_ftr()) return;
-    if (o != C.owner) cache_reset(o);
+    int on = port_outdoor_ftr() && Scene_InTown();
+    if (o != C.owner) cache_reset(o), sScanned = -1;
+    if (on != sScanned) rescan(on), sScanned = on;
+    if (!on) return;
     C.frame++;
-    sCoverCur ^= 1;
-    sCoverN[sCoverCur] = 0;
-    sCoverValid = 1;
     leaf_purge();
     Actor *p = (Actor *)PlayerActor_GetActor(4);
     C.px = C.pz = -1000;
@@ -345,8 +382,7 @@ extern "C" void Port_FtrBeginDraw(void *fo) {
 // FieldObjectManager::onDelete: the scene ends
 extern "C" void Port_FtrRelease(void) {
     cache_reset(0);
-    sCoverN[0] = sCoverN[1] = 0;
-    sCoverValid = 0;
+    sScanned = -1;
     __builtin_memset(sLeaf, 0, sizeof sLeaf);
 }
 
@@ -356,12 +392,7 @@ extern "C" int Port_FtrDraw(void *fo, unsigned short *cell, int x, int z, void *
     Mtx43 *m = (Mtx43 *)mtx;
     if (!port_outdoor_ftr() || !is_ftr(*cell) || o != C.owner || leaf_find(key_of(x, z)) >= 0) return FALSE;
     FtrFp fp;
-    u32 n = footprint(&fp, cell);
-    for (u32 i = 1; i < n && sCoverN[sCoverCur] < COVER; i++) {
-        FtrTile *t = FtrFootprint_GetTileOffset(&fp, i);
-        sCover[sCoverCur][sCoverN[sCoverCur]].sq = key_of(x + t->x, z + t->z);
-        sCover[sCoverCur][sCoverN[sCoverCur]++].anchor = key_of(x, z);
-    }
+    footprint(&fp, cell);
     u16 model = (u16)((*cell - FTR_LO) >> 2);
     s32 dx = x - C.px, dz = z - C.pz;
     u32 dist = (u32)(dx < 0 ? -dx : dx) > (u32)(dz < 0 ? -dz : dz) ? (u32)(dx < 0 ? -dx : dx) : (u32)(dz < 0 ? -dz : dz);
@@ -391,34 +422,20 @@ extern "C" int Port_FtrDraw(void *fo, unsigned short *cell, int x, int z, void *
     return TRUE;
 }
 
-// FieldObjectShapeQuery::getUnitShape, the item at unit (x, z): furniture and the squares it covers are solid (a
-// missing marker written, an orphaned one cleared). The shape record ({radius, height, kind} as FieldObj_GetShapeRecord
-// gives it), or 0 for the game's.
+// FieldObjectShapeQuery::getUnitShape, the item at unit (x, z): furniture and the squares it covers are solid. The
+// shape record ({radius, height, kind} as FieldObj_GetShapeRecord gives it), or 0 for the game's.
 extern "C" const unsigned char *Port_FtrShape(unsigned short *p, int x, int z) {
-    static const u8 kSolid[4] = {0x0c, 0x10, 0x06, 0}, kNone[4] = {0, 0, 0, 0};
+    static const u8 kSolid[4] = {0x0c, 0x10, 0x06, 0};
     if (!port_outdoor_ftr() || !p || !Scene_InTown()) return 0;
-    if (is_ftr(*p)) {
-        if (leaf_find(key_of(x, z)) >= 0 || TownBlockMap_IsBuried(gSceneBlockMap, x, z)) return 0;  // (a crack)
-        FtrFp fp;
-        u32 n = footprint(&fp, p);
-        for (u32 i = 1; i < n; i++) {
-            FtrTile *t = FtrFootprint_GetTileOffset(&fp, i);
-            u16 *q = tile(x + t->x, z + t->z);
-            if (q && *q == EMPTY) *q = COVERED;
-        }
-        return kSolid;
-    }
-    if (*p == EMPTY) {  // (a second square can be asked about before its anchor)
-        if (!cover_anchor(key_of(x, z))) return 0;
-        *p = COVERED;
-        return kSolid;
-    }
-    if (*p == COVERED && sCoverValid) {
-        if (cover_anchor(key_of(x, z))) return kSolid;
-        *p = EMPTY;  // (its piece was picked up)
-        return kNone;
-    }
-    return 0;
+    return *p == COVERED || (is_ftr(*p) && solid_ftr(x, z)) ? kSolid : 0;
+}
+
+// Field_SetUnitItem: the town's unit (x, z) held `old` and now `item` (buried or not): a piece taken away clears its
+// other squares, a piece put down marks them
+extern "C" void Port_FtrSetUnit(int x, int z, unsigned short old, unsigned short item) {
+    if (!port_outdoor_ftr() || !Scene_InTown() || old == item) return;
+    if (is_ftr(old)) squares(old, x, z, FALSE);
+    if (solid_ftr(x, z)) squares(item, x, z, TRUE);
 }
 
 // FieldAction_RequestDrop: the item dropped in town (furniture: turned the way the player faces) and, while

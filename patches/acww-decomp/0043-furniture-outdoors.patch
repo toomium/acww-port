@@ -3,18 +3,21 @@ Subject: [PATCH] Field: "Furniture outdoors" (option ACWW_OUTDOOR_FTR)
 
 From AC:WW+ (github.com/migueliranzo/acww-plus, MIT). The game's calls into modern/port/outdoor_ftr.cpp
 (include/port_options.h), each a no-op with the option off:
-- FieldObj_DrawUnits: a frame starts (Port_FtrBeginDraw); an item of category 1 / 3 / 4 that is furniture is drawn
-  as its model (Port_FtrDraw), else the game's icon as before.
+- FieldObj_DrawUnits: a frame starts (Port_FtrBeginDraw: the first in a town puts the town map's covered squares
+  right); an item of category 1 / 3 / 4 that is furniture is drawn as its model (Port_FtrDraw), else the game's icon
+  as before.
 - FieldObjectManager::onDelete: the models released (Port_FtrRelease).
-- FieldObjectShapeQuery::getUnitShape: furniture and the squares it covers (0xf031) are solid (Port_FtrShape before
+- Field_SetUnitItem: the unit's item before and after (Port_FtrSetUnit): a piece put down marks its other squares
+  (0xf031, the rooms' "covered by furniture"), one taken away clears them.
+- FieldObjectShapeQuery::getUnitShape: furniture and the squares it covers are solid (Port_FtrShape before
   FieldObj_GetShapeRecord).
 - FieldAction_RequestDrop: furniture dropped in town gets the player's facing (Port_FtrDropItem), and
   FieldAction_FindDropUnit takes a square only when all of the piece's squares are free (Port_FtrDropFits).
 - TreeDrop_SpawnSpecial: furniture shaken out of a tree is noted (Port_FtrTreeDrop): it stays a leaf.
 ---
  src/main/unk_02041e00.cpp        | 15 +++++++++++++++
- src/ov003/unk_ov003_022192b4.cpp | 16 ++++++++++++++++
- 2 files changed, 31 insertions(+)
+ src/ov003/unk_ov003_022192b4.cpp | 23 +++++++++++++++++++++++
+ 2 files changed, 38 insertions(+)
 
 diff --git a/src/main/unk_02041e00.cpp b/src/main/unk_02041e00.cpp
 index 5326dad..3114765 100644
@@ -65,7 +68,7 @@ index 5326dad..3114765 100644
                  Vec2 q2;
                  q2.x = x;
 diff --git a/src/ov003/unk_ov003_022192b4.cpp b/src/ov003/unk_ov003_022192b4.cpp
-index 42e7d3c..956f9b5 100644
+index 42e7d3c..8281908 100644
 --- a/src/ov003/unk_ov003_022192b4.cpp
 +++ b/src/ov003/unk_ov003_022192b4.cpp
 @@ -1,3 +1,6 @@
@@ -117,3 +120,24 @@ index 42e7d3c..956f9b5 100644
      ModelSet_Release(&iconModelSet);
      ModelSet_Release(&dandelionModelSet);
      ModelSet_Release(&stoneModelSet);
+@@ -4564,6 +4580,10 @@ void Field_SetUnitItem(s32 x, s32 y, u32 tile, s32 flag) {
+     Scene_InTown();
+     g = gSceneBlockMap;
+     if (g != 0) {
++#ifdef ENHANCED_PORT
++        u16 *at = (u16 *)BlockMap_GetItemPtr(g, x >> 4, y >> 4, x & 15, y & 15, 0);
++        u16 old = at != 0 ? *at : 0xfff1;
++#endif
+         t[0] = 0xfff1;
+         t[0] = tile;
+         BlockMap_SetItemAtUnit(g, (u16 *)t, x, y, 0);
+@@ -4572,6 +4592,9 @@ void Field_SetUnitItem(s32 x, s32 y, u32 tile, s32 flag) {
+         } else {
+             BlockMap_ClearBuriedAtUnit(g, x, y);
+         }
++#ifdef ENHANCED_PORT
++        Port_FtrSetUnit(x, y, old, (u16)tile);  // ("Furniture outdoors": a piece's other squares marked or cleared)
++#endif
+     }
+ }
+ }
