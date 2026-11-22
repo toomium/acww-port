@@ -13,11 +13,14 @@ From AC:WW+ (github.com/migueliranzo/acww-plus, MIT). The game's calls into mode
   FieldObj_GetShapeRecord).
 - FieldAction_RequestDrop: furniture dropped in town gets the player's facing (Port_FtrDropItem), and
   FieldAction_FindDropUnit takes a square only when all of the piece's squares are free (Port_FtrDropFits).
+- PlayerActor_FieldUseTool: A with empty hands switches a switchable piece ahead (Port_FtrUse: lamps, sprinklers,
+  fountains), else the game's.
 - TreeDrop_SpawnSpecial: furniture shaken out of a tree is noted (Port_FtrTreeDrop): it stays a leaf.
 ---
  src/main/unk_02041e00.cpp        | 15 +++++++++++++++
+ src/ov003/unk_ov003_02204ce8.cpp |  3 +++
  src/ov003/unk_ov003_022192b4.cpp | 23 +++++++++++++++++++++++
- 2 files changed, 38 insertions(+)
+ 3 files changed, 41 insertions(+)
 
 diff --git a/src/main/unk_02041e00.cpp b/src/main/unk_02041e00.cpp
 index 5326dad..3114765 100644
@@ -67,6 +70,20 @@ index 5326dad..3114765 100644
              if (t != NULL && *t == 0xfff1) {
                  Vec2 q2;
                  q2.x = x;
+diff --git a/src/ov003/unk_ov003_02204ce8.cpp b/src/ov003/unk_ov003_02204ce8.cpp
+index 69fc5ee..4ff6e96 100644
+--- a/src/ov003/unk_ov003_02204ce8.cpp
++++ b/src/ov003/unk_ov003_02204ce8.cpp
+@@ -11514,6 +11514,9 @@ extern "C" BOOL PlayerActor_FieldUseTool(PlayerActor *self) {
+         StackPad12 pad;
+         VecFx32 t, s, z, va, vb, vc;
+     } l;
++#ifdef ENHANCED_PORT
++    if (self->actionPressed && mode == 0 && Port_FtrUse(self)) return TRUE;  // ("Furniture outdoors": a lamp ahead switched)
++#endif
+     if (self->actionPressed) {
+         l.z.x = 0;
+         l.z.y = 0;
 diff --git a/src/ov003/unk_ov003_022192b4.cpp b/src/ov003/unk_ov003_022192b4.cpp
 index 42e7d3c..8281908 100644
 --- a/src/ov003/unk_ov003_022192b4.cpp

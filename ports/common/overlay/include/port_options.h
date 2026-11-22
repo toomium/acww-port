@@ -87,6 +87,7 @@ void Port_FtrDropDone(void);
 int Port_FtrDropFits(void *checkFreeUnit, unsigned kind, void *map, int x, int z, void *from);  // all its squares free
 void Port_FtrTreeDrop(int x, int z, unsigned short item);  // a tree dropped item on unit (x, z)
 void Port_FtrSetUnit(int x, int z, unsigned short old, unsigned short item);  // Field_SetUnitItem changed unit (x, z)
+int Port_FtrUse(void *player);  // A with empty hands: 1 when it switched a lamp ahead
 // The port's own messages, served before a BMG file is read (src/main/unk_020a6974.cpp BmgReader::loadMessage): 1 when
 // the reader (a BmgReader, with its path and index set) got one
 int Port_BmgMessage(void *reader);

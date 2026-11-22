@@ -17,6 +17,7 @@
 #include "gfx/Mtx43.h"
 #include "gfx/CachedModel.h"
 #include "gfx/ModelAnim.h"
+#include "gfx/NNSG3dResAnmCommon.h"
 #include "sys/Heap.h"
 #include "proto/main/unk_02063f3c.h"
 #include "nitro/fs.h"
@@ -171,11 +172,18 @@ struct Slot {
 };
 static Slot sSlot[SLOTS];
 static CachedModel sMdl[SLOTS];
-// A furniture that animates on its own indoors (behaviour kind 1, FtrBasic: an aquarium, a fan) loops its animations
+// A furniture that animates on its own indoors (behaviour kind 1, FtrBasic: an aquarium, a fan; and the switchable ones of
+// kind 0x19 but their bma, below) loops its animations
 // outdoors too, as FtrActor::initAnims sets them up: joints (bca), materials (bma), visibility (bva), texture SRT (bta),
 // texture patterns (btp); their objects in the root heap
-enum { ANIMS = 5 };
+enum { ANIMS = 5, LAMP_KIND = 0x19, LAMPS = 16 };
 static ModelAnim sAnim[SLOTS][ANIMS];
+static u16 sLampFrames[SLOTS];  // (a lamp model's bma frames)
+// A switchable piece (behaviour kind 0x19, FtrKind19 indoors: lamps, sprinklers, fountains) is switched with A, as
+// indoors: its other animations loop, its material animation (bma) runs forward to switch it on (off: frame 0, on: the
+// last), back to switch it off. Each lamp's state by its square, in RAM (kept
+// across scenes until the square holds no lamp); the model is shared, so its frame is set before each lamp is drawn.
+static struct { u16 key; u8 on; s32 frame; } sLamp[LAMPS];  // (key: unit key + 1, 0 free; frame fx32)
 static struct {
     FieldObjectManager *owner;
     u32 frame, tick, retry, negUntil, plttBase;
@@ -208,6 +216,7 @@ static void anims_init(int s, void *tex) {
                          func_021066ac(func_02106690(h), 0);
         ModelAnim *a = &sAnim[s][k];
         if (!r || !(k == 0 || k == 2 ? a->allocJointAnm(mdl, gRootHeap) : a->allocMatAnm(mdl, gRootHeap))) continue;
+        if (k == 1) sLampFrames[s] = ((NNSG3dResAnmCommon *)r)->numFrame;
         if (k == 4) a->initWithTex(r, tex, 0, 0x1000, 0);
         else a->init(r, 0, 0x1000, 0);
         a->addToRenderObj(sMdl[s].getRenderObj());
@@ -399,7 +408,7 @@ static int load_model(u16 model, u32 dist) {
     sMdl[s].resMdl = (NNSG3dResMdl *)mdl;
     sMdl[s].initRenderObj();
     BOOL pattern = NNS_FndGetArchiveFileByName("FTR:a/btp/btp0") != 0;
-    if (FtrInfo_GetDmaUnk02(model) == 1) anims_init(s, tex);
+    if (FtrInfo_GetDmaUnk02(model) == 1 || FtrInfo_GetDmaUnk02(model) == LAMP_KIND) anims_init(s, tex);
     NNS_FndUnmountArchive(&blk);
     sl->model = model;
     sl->arc = arc;
@@ -419,9 +428,16 @@ extern "C" void Port_FtrBeginDraw(void *fo) {
     if (!on) return;
     C.frame++;
     leaf_purge();
+    for (int i = 0; i < LAMPS; i++)  // (a lamp switched: its frame a step on toward lit or out)
+        if (sLamp[i].key) {
+            u16 k = (u16)(sLamp[i].key - 1);
+            u16 *t = tile(k & 0xff, k >> 8);
+            if (!t || !is_ftr(*t) || FtrInfo_GetDmaUnk02((*t - FTR_LO) >> 2) != LAMP_KIND) sLamp[i].key = 0;
+            else sLamp[i].frame += sLamp[i].on ? 0x1000 : -0x1000;  // (clamped to the animation where drawn)
+        }
     for (int i = 0; i < SLOTS; i++)  // (the animations a frame on, as FtrActor's)
         for (int k = 0; sSlot[i].model != 0xffff && k < ANIMS; k++)
-            if (sAnim[i][k].anmObj) {
+            if (sAnim[i][k].anmObj && (k != 1 || FtrInfo_GetDmaUnk02(sSlot[i].model) != LAMP_KIND)) {
                 sAnim[i][k].step();
                 *(s32 *)sAnim[i][k].anmObj = sAnim[i][k].curFrame;  // (NNSG3dAnmObj::frame)
             }
@@ -472,6 +488,16 @@ extern "C" int Port_FtrDraw(void *fo, unsigned short *cell, int x, int z, void *
     // (as FieldObj_DrawModel, but through the render object: its joints and animations, which drawShapesDirect, the
     // town's way for its one-joint icons, leaves out)
     *(Mtx43 *)sMdl[s].unk_64 = t;
+    if (sAnim[s][1].anmObj && FtrInfo_GetDmaUnk02(model) == LAMP_KIND) {  // (this lamp's frame: out unless switched)
+        s32 last = ((s32)sLampFrames[s] - 1) << 12, f = 0;
+        for (int i = 0; i < LAMPS; i++)
+            if (sLamp[i].key == key_of(x, z) + 1) {
+                if (sLamp[i].frame < 0) sLamp[i].frame = 0;
+                if (sLamp[i].frame > last) sLamp[i].frame = last;
+                f = sLamp[i].frame;
+            }
+        *(s32 *)sAnim[s][1].anmObj = f;  // (NNSG3dAnmObj::frame)
+    }
     sMdl[s].drawScaled(NULL);
     NNS_G3dMdlSetMdlEmiAll(sMdl[s].resMdl, SceneLights_GetRoomColor());
     return TRUE;
@@ -518,6 +544,27 @@ extern "C" int Port_FtrDropFits(void *checkFreeUnit, unsigned kind, void *map, i
         if (!q || *q != EMPTY) return FALSE;
     }
     return TRUE;
+}
+
+// PlayerActor_FieldUseTool, A with empty hands: a switchable piece on the square ahead switched (TRUE: A used)
+extern "C" int Port_FtrUse(void *player) {
+    Actor *p = (Actor *)player;
+    if (!port_outdoor_ftr() || !Scene_InTown() || !p) return 0;
+    static const s8 kAhead[4][2] = {{0, 1}, {1, 0}, {0, -1}, {-1, 0}};  // (facing down, right, up, left)
+    u32 d = (u32)(u16)(p->rotY + 0x2000) >> 14 & 3;
+    s32 x, z;
+    FieldPos_ToUnit(&x, &z, &p->position);
+    x += kAhead[d][0], z += kAhead[d][1];
+    if (!solid_ftr(x, z) || FtrInfo_GetDmaUnk02((*tile(x, z) - FTR_LO) >> 2) != LAMP_KIND) return 0;
+    int i, free_ = -1;
+    for (i = 0; i < LAMPS && sLamp[i].key != key_of(x, z) + 1; i++)
+        if (!sLamp[i].key && free_ < 0) free_ = i;
+    if (i == LAMPS) {
+        if (free_ < 0) return 0;
+        i = free_, sLamp[i].key = (u16)(key_of(x, z) + 1), sLamp[i].on = 0, sLamp[i].frame = 0;
+    }
+    sLamp[i].on ^= 1;
+    return 1;
 }
 
 // TreeDrop_SpawnSpecial put item on unit (x, z): furniture stays a leaf there
