@@ -74,20 +74,20 @@ void Port_LookBodyLoaded(void *actor);         // a PlayerActor's body model jus
 // transparent"; the texture stays as it was: wallpaper, carpet, clothes keep colour 0 black). src/ov123,
 // src/main/unk_02053848.cpp; the models are bound when the town loads, so a change of the option shows from the next one
 int port_pattern_alpha(void);
-// "Furniture outdoors": furniture dropped in town drawn as its 3D model, turned the way the player faced, solid on all
-// its squares (modern/port/outdoor_ftr.cpp; src/ov003/unk_ov003_022192b4.cpp, src/main/unk_02041e00.cpp). The squares a
-// piece of 2 or 4 covers hold 0xf031 (also in the save); the town map is put right when a town loads (option off: none).
+// "Furniture outdoors": furniture dropped in town stands there as in a room, turned the way the player faced: the rooms'
+// furniture manager and its actors run in town (modern/port/outdoor_ftr.cpp; src/ov004/unk_ov004_02233074.cpp
+// FtrMgr_UpdateTown; src/ov003/unk_ov003_022192b4.cpp, src/main/unk_02041e00.cpp). The squares a piece of 2 or 4 covers
+// hold 0xf031 (also in the save); the town map is put right when a town loads (option off: none).
 int port_outdoor_ftr(void);
 void Port_FtrBeginDraw(void *fieldObjects);  // FieldObj_DrawUnits starts a frame
 void Port_FtrRelease(void);                  // the field's objects are deleted (the scene ends)
-int Port_FtrDraw(void *fieldObjects, unsigned short *cell, int x, int z, void *mtx);  // 1: drawn as furniture
-const unsigned char *Port_FtrShape(unsigned short *item, int x, int z);  // a collision shape record, 0: the game's
+int Port_FtrDraw(void *fieldObjects, unsigned short *cell, int x, int z, void *mtx);  // 1: not its icon (an actor)
+const unsigned char *Port_FtrShape(unsigned short *item, int x, int z);  // a shape record (a piece: none), 0: the game's
 unsigned short Port_FtrDropItem(unsigned short item);  // an item about to be dropped (furniture: its facing set)
 void Port_FtrDropDone(void);
 int Port_FtrDropFits(void *checkFreeUnit, unsigned kind, void *map, int x, int z, void *from);  // all its squares free
 void Port_FtrTreeDrop(int x, int z, unsigned short item);  // a tree dropped item on unit (x, z)
 void Port_FtrSetUnit(int x, int z, unsigned short old, unsigned short item);  // Field_SetUnitItem changed unit (x, z)
-int Port_FtrUse(void *player);  // A with empty hands: 1 when it switched a lamp ahead
 // The port's own messages, served before a BMG file is read (src/main/unk_020a6974.cpp BmgReader::loadMessage): 1 when
 // the reader (a BmgReader, with its path and index set) got one
 int Port_BmgMessage(void *reader);
