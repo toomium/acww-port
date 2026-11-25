@@ -1,0 +1,33 @@
+From 7b850b24fba95b777ff0524da8d9e3bb1f5b2222 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Wed, 25 Nov 2026 21:58:27 +0100
+Subject: [PATCH] Field: furniture outdoors, A at a piece the player touches
+ picks it up first
+
+PlayerActor::useHeldTool (ENHANCED_PORT): the field's own PlayerActor_FieldUseTool first (a piece is an item on the
+ground: picked up as any), the room's PlayerActor_RoomUseTool only when that does nothing. Before, touching a piece
+gave A to the room's hold and it could not be picked up.
+---
+ src/main/unk_02004558.cpp | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/main/unk_02004558.cpp b/src/main/unk_02004558.cpp
+index 857b56b..af2a4d0 100644
+--- a/src/main/unk_02004558.cpp
++++ b/src/main/unk_02004558.cpp
+@@ -2585,8 +2585,10 @@ extern "C" BOOL FtrMgr_IsTouchingTown(void);  // (ov004: furniture outdoors, a p
+ s32 PlayerActor::useHeldTool() {
+     using namespace nR;
+ #ifdef ENHANCED_PORT
+-    if (getHeldToolKind() == 0 && FtrMgr_IsTouchingTown() && PlayerActor_RoomUseTool(((PlayerActor *)this))) {
+-        return TRUE;  // (A with empty hands at a piece: taken hold of as in a room; else the field's own)
++    if (getHeldToolKind() == 0 && FtrMgr_IsTouchingTown()) {
++        // (A with empty hands at a piece: the field's own first, picked up as any item on the ground; else taken hold
++        // of as in a room)
++        return PlayerActor_FieldUseTool(((PlayerActor *)this)) || PlayerActor_RoomUseTool(((PlayerActor *)this));
+     }
+ #endif
+     if (Unk_0200f9d4_IsOne(gFieldSceneKind)) {
+-- 
+2.43.0
+
