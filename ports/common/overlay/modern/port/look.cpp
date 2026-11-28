@@ -12,6 +12,7 @@
 #include "types.h"
 #include "port_options.h"
 #include "gfx/G3dResAccess.h"
+#include "gfx/Camera.h"
 #include "player/PlayerActor.h"
 #include "player/PlayerData.h"
 #include "player/PlayerErrands.h"
@@ -30,6 +31,10 @@ s32 PlayerActor_GetHairColor(PlayerActor *p);
 BOOL PlayerActor_GetGender(PlayerActor *p);
 PlayerData *PlayerActor_GetPlayerData(PlayerActor *p);
 extern char sPlayerSkinPalName[];
+void Camera_SetMode4(void);
+s32 Camera_RestorePrevMode(void);
+void Camera_SetMode20At(VecFx32 *v);
+extern Camera *gCamera;
 }
 
 enum { MSG_LOOK = 0x43, MSG_SKIN = 0x44, MSG_LIGHTER = 0x45, MSG_DARKER = 0x46, MSG_SHOES = 0x47, MSG_SOCKS = 0x48,
@@ -169,8 +174,28 @@ static PlayerActor *phone_player(void) {
     return a;
 }
 
+// The camera close on the player while the look's messages are open: the clothes change's mode 4 (Unk_02007694's
+// action 0x86), or, on the wake-up screen (the player in bed, no local player for mode 4 to follow), ov004's mode 20 at
+// the player; "Anything else?" (0x1f) puts the phone's mode back.
+static BOOL sZoomed;
+
+static void zoom(unsigned msg) {
+    BOOL want = msg >= MSG_LOOK && msg <= MSG_SOCKS;
+    PlayerActor *a = phone_player();
+    if (want && !sZoomed && a) {
+        if (PlayerActor_Get(4)) Camera_SetMode4();
+        else Camera_SetMode20At(&a->bodyPos);
+        sZoomed = gCamera->mode == 4 || gCamera->mode == 0x14;
+    } else if (!want && sZoomed) {
+        sZoomed = FALSE;
+        if (gCamera->mode == 4 || gCamera->mode == 0x14) Camera_RestorePrevMode();
+    }
+}
+
 extern "C" void Port_LookPhoneMessage(unsigned msg) {
-    if (!port_look() || msg < MSG_LIGHTER || msg > MSG_SOCKS) return;
+    if (!port_look()) return;
+    zoom(msg);
+    if (msg < MSG_LIGHTER || msg > MSG_SOCKS) return;
     PlayerActor *a = phone_player();
     PlayerData *d = a ? PlayerActor_GetPlayerData(a) : NULL;
     if (!d) return;
