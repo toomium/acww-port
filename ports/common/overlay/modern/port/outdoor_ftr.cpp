@@ -34,6 +34,8 @@ int gpu3d_port_slot_free(void);  // (gpu3d_tex_uploads.h)
 BOOL FtrMgr_HasActorAtTown(s32 x, s32 z);
 BOOL FtrActor_IsPosClearOfCharacters(void *pos, s32 a, s32 b, s32 c, s32 d);
 void FieldPos_FromUnitCenter(void *v, s32 x, s32 z);
+void FieldPos_ToUnit(s32 *ox, s32 *oz, VecFx32 *v);
+void PlayerActor_OffsetByAngle(VecFx32 *out, void *o, const VecFx32 *in, const s16 *ang, const s32 *p);
 extern void *gCommManager;
 extern u32 sPlttVramUsed, sPlttVramSize;  // (src/main/unk_020b7f7c.cpp: the game's palette allocator)
 }
@@ -145,6 +147,22 @@ static void rescan(BOOL on) {
             if (solid_ftr(x, z)) squares(*tile(x, z), x, z, TRUE);
 }
 
+
+// PlayerActor_FieldInteractAt (B: picking up): the square ahead is the player's own when a piece's collider stopped
+// them (the game looks 0xccd ahead, the collider keeps them about that far from the piece's square): the piece's
+// square one step further, when a piece stands there
+extern "C" void Port_FtrReachAhead(void *player, VecFx32 *v) {
+    if (!port_outdoor_ftr() || !Scene_InTown()) return;
+    s32 x, z;
+    FieldPos_ToUnit(&x, &z, v);
+    if (solid_ftr(x, z)) return;
+    Actor *p = (Actor *)player;
+    static const s32 kFar = 0xccd * 2;
+    VecFx32 t;
+    PlayerActor_OffsetByAngle(&t, p, &p->position, &p->rotY, &kFar);
+    FieldPos_ToUnit(&x, &z, &t);
+    if (solid_ftr(x, z)) *v = t;
+}
 
 // FtrMgr_UpdateTown: the piece standing on unit (x, z) (not a tree's leaf, not buried), 0 if none
 extern "C" u16 Port_FtrTownItem(s32 x, s32 z) {
