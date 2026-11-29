@@ -8,7 +8,7 @@ PlayerActor_FieldInteractAt (ENHANCED_PORT): the game picks up the item 0xccd ah
 collider stops the player about that far from the piece's square, so the square ahead was the player's own and B did
 nothing (only a piece still shown as its leaf, without an actor, could be picked up). Port_FtrReachAhead
 (modern/port/outdoor_ftr.cpp) looks one step further when a piece stands there. B reaches this through
-PlayerActor::useHeldTool, whose field path patch 0047 opened for a touched piece.
+PlayerActor::useHeldTool, whose field path patch 0053 opened for a touched piece.
 ---
  src/ov003/unk_ov003_02204ce8.cpp | 6 ++++++
  1 file changed, 6 insertions(+)
