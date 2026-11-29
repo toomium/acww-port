@@ -1,0 +1,118 @@
+From d704f1e27dce349ec339ea3b7747300c4c6b21c7 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Sun, 29 Nov 2026 23:34:46 +0100
+Subject: [PATCH] 2D: the H-blank's register writes straight to the 2D renderer
+
+The game's H-blank handler (the sky's: Sky_HBlankMain / Sky_HBlankSub) writes about five display registers on every
+visible line, 192 lines a frame, every frame: in town about half of all register accesses. Each went through
+io_store, io_write, forward_display, render_write16 and gpu2d_write16, which wrote the halfword as two bytes, each
+through gpu2d_write8's address checks. Now in an H-blank a write of a 2D engine's register does what those did,
+without their other registers' cases: the store, the polling state, and each changed half (both for BGxX / BGxY) to
+gpu2d_write16, when the own 2D renderer is the only one (render_2d_only: no melonDS); and gpu2d_write16 writes an
+engine register's two bytes at once. Elsewhere, or with ACWW_IOLOG or ACWW_TIMING=legacy, the usual way.
+
+Azahar (the 3DS port, Old 3DS settings, the H-blank calls timed, not committed): 42.2 -> 36.2 million ticks in 120
+frames, about 50,000 ticks (0.19 ms) a frame less; the handler's writes left out entirely were 19.4. PC: make check
+the same as before. Azahar (the bench to frame 7800, without ACWW_FPS): all 7801 screen hashes the same.
+---
+ modern/host/gpu2d/gpu2d.c | 10 ++++++++++
+ modern/host/hw.c          | 26 ++++++++++++++++++++++++++
+ modern/host/render.c      |  2 ++
+ modern/host/render.h      |  3 +++
+ 4 files changed, 41 insertions(+)
+
+diff --git a/modern/host/gpu2d/gpu2d.c b/modern/host/gpu2d/gpu2d.c
+index 1091d93..d03f79b 100644
+--- a/modern/host/gpu2d/gpu2d.c
++++ b/modern/host/gpu2d/gpu2d.c
+@@ -105,6 +105,16 @@ void gpu2d_write8(uint32_t addr, uint8_t value) {
+     else if (addr == 0x04000248 || addr == 0x04000249) ((u8 *)opaque(sVramCnt))[addr - 0x04000248 + 7] = value;
+ }
+ void gpu2d_write16(uint32_t addr, uint16_t value) {
++    // (an engine's register, most writes (the H-blank's every line): both bytes at once, as engine_write8 writes them;
++    // the reference point's flag is the same for the two bytes of an aligned halfword)
++    u32 off = addr - 0x04000000;
++    if (off < 0x2000 && (off & 0xfff) < REG_SIZE && !(off & 1)) {
++        Engine *e = opaque(&sEngine[off >> 12]);
++        off &= 0xfff;
++        e->regs[off] = (u8)value, e->regs[off + 1] = (u8)(value >> 8);
++        if ((off & ~0x17u) == 0x28) e->refWritten[off >> 4 & 1] |= (u8)(1 << (off >> 2 & 1));
++        return;
++    }
+     gpu2d_write8(addr, (u8)value);
+     gpu2d_write8(addr + 1, (u8)(value >> 8));
+ }
+diff --git a/modern/host/hw.c b/modern/host/hw.c
+index fb14a80..c9a83d5 100644
+--- a/modern/host/hw.c
++++ b/modern/host/hw.c
+@@ -966,6 +966,31 @@ static void io_note(uintptr_t a, int write, void *caller) {
+     if (sIoHist < 0) sIoHist = getenv("ACWW_IOHIST") != NULL;
+     if (sIoHist) io_hist((u32)a, (uintptr_t)caller, write);
+ }
++// The H-blank handler's writes of a 2D engine's registers (the sky's: about five on each visible line, every frame):
++// what io_store, io_write and forward_display do with them, without the other registers' cases, to the 2D renderer
++// directly when it is the only one (render_2d_only). Nothing is traced and no interrupt is taken in an H-blank
++// (HostIo_Write). 0: not such a write, it goes the usual way.
++void gpu2d_write16(uint32_t addr, uint16_t value);
++static int hblank_write_2d(u32 a, u32 size, u32 v) {
++    u32 w = a & ~3u;
++    if (!((w >= IO0 && w < IO0 + 0x70 && w != IO0 + 4 && w != IO0 + 0x60) || (w >= IOB && w < IOB + 0x70)) ||
++        (a & (size - 1)) || sTimingLegacy || sIoLog != -1 || !render_2d_only())
++        return 0;
++    u32 old = R32(w);
++    u8 *p = host_io(a);
++    if (size == 1) *p = (u8)v;
++    else if (size == 2) *(u16 *)p = (u16)v;
++    else *(u32 *)p = v;
++    sPollAddr = ~0u;  // (io_write's)
++    io_spin_check();
++    u32 now = R32(w);
++    int reload = (w & ~0x1014u) == 0x04000028;  // (forward_display's: BGxX / BGxY)
++    for (int h = 0; h < 2; h++) {
++        u16 n = (u16)(now >> 16 * h), o = (u16)(old >> 16 * h);
++        if (n != o || reload) gpu2d_write16(w + 2 * h, n);
++    }
++    return 1;
++}
+ unsigned long long HostIo_Read(uintptr_t addr, unsigned int size) {
+     HOST_PROF(PROF_REGS);
+     u32 a = (u32)addr;
+@@ -980,6 +1005,7 @@ unsigned long long HostIo_Read(uintptr_t addr, unsigned int size) {
+ unsigned long long HostIo_Write(uintptr_t addr, unsigned int size, unsigned long long v) {
+     HOST_PROF(PROF_REGS);
+     u32 a = (u32)addr;
++    if (sHBlankLine >= 0 && size <= 4 && hblank_write_2d(a, size, (u32)v)) return v;
+     int traced = sHBlankLine < 0;  // (as for reads)
+     if (traced) io_note(addr, 1, __builtin_return_address(0));
+     if (traced && sIoTrace > 0) io_trace_value(a, 1, v);
+diff --git a/modern/host/render.c b/modern/host/render.c
+index da7f5b5..3807c41 100644
+--- a/modern/host/render.c
++++ b/modern/host/render.c
+@@ -176,6 +176,8 @@ void render_init(void) {
+     }
+ }
+ 
++int render_2d_only(void) { return sGpu2d && !sMelon; }
++
+ static int is_3d(u32 addr) {
+     return addr == 0x04000060 || addr == 0x04000304 || (addr >= 0x04000240 && addr < 0x04000247) ||
+            (addr >= 0x04000320 && addr < 0x040006a4);
+diff --git a/modern/host/render.h b/modern/host/render.h
+index 15b488a..b879e4c 100644
+--- a/modern/host/render.h
++++ b/modern/host/render.h
+@@ -14,6 +14,9 @@ void render_write16(u32 addr, u16 v);
+ // the same, words to one 3D command port (HostIo_Send32)
+ void render_write32_n(u32 addr, const u32 *v, u32 n);
+ void render_write32(u32 addr, u32 v);
++// 1: the 2D engines' registers go to the own 2D renderer only (no melonDS): hw.c gives the H-blank's writes to
++// gpu2d_write16 itself
++int render_2d_only(void);
+ u32 render_read32(u32 addr);       // the 3D engine's status and results (0x04000320, 0x04000600-0x040006a3)
+ void render_frame(void);           // at VBlank: the frame from the VRAM banks, palettes, OAM and registers
+ const uint32_t *render_screen(int screen);  // 0 top, 1 bottom: 256x192 pixels, 0x00RRGGBB (the top byte is ignored)
+-- 
+2.43.0
+
