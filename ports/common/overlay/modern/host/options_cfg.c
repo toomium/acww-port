@@ -31,7 +31,8 @@ static const char *const kLayouts[] = {"One screen", "Side by side", "Stacked", 
 static const char *const kScales[] = {"1x", "2x", "3x", "4x"};
 #endif
 // The page's rows by tab (group). The enhancements from AC:WW+ (github.com/migueliranzo/acww-plus, MIT) are read by the
-// game (include/port_options.h), live, as are "Stacked fruit" and "New Leaf controls".
+// game (include/port_options.h), live, as are "Stacked fruit" and "New Leaf controls" ("Furniture outdoors" on 32-bit
+// hosts only after a restart: port_outdoor_ftr).
 #define FPS {"Screen", "60 fps", "ACWW_PICA_INTERP", "Draws a picture between each two of the game's own.", 1, 1, apply_interp, 0, 0, 0}
 // (read every frame by gpu3d_wide_wanted: only after a restart)
 #define WIDE {"Screen", "Wide screen", "ACWW_WIDE", "The town drawn out to the screen's sides.", 1, 0, 0, 0, 0, 0}
@@ -45,7 +46,7 @@ static const char *const kScales[] = {"1x", "2x", "3x", "4x"};
     {"Town", "Several items for Blathers", "ACWW_MUSEUM_BULK", "In his list X marks items; he then takes them one by one.", 0, 1, 0, 0, 0, 0}, \
     {"Town", "Nook's without multiplayer", "ACWW_NOOK_SOLO", "Nookington's and Nook's sales without a second player.", 0, 1, 0, 0, 0, 0}, \
     {"Town", "Monkeys move in", "ACWW_MONKEYS", "Champ, Nana, Simon, Tammi, Monty and Elise can move in.", 0, 1, 0, 0, 0, 0}, \
-    {"Town", "Furniture outdoors", "ACWW_OUTDOOR_FTR", "Furniture dropped in town stands there as itself.", 0, 1, 0, 0, 0, 0}
+    {"Town", "Furniture outdoors", "ACWW_OUTDOOR_FTR", "Furniture dropped in town stands there as itself.", 0, sizeof(void *) == 8, 0, 0, 0, 0}
 #ifdef __SWITCH__
 static Option sOpts[] = {
     FPS,
@@ -109,7 +110,15 @@ ROW_ON(port_pattern_alpha, "ACWW_PATTERN_ALPHA")
 ROW_ON(port_museum_bulk, "ACWW_MUSEUM_BULK")
 ROW_ON(port_nook_solo, "ACWW_NOOK_SOLO")
 ROW_ON(port_monkeys, "ACWW_MONKEYS")
-ROW_ON(port_outdoor_ftr, "ACWW_OUTDOOR_FTR")
+// (on 32-bit hosts as it was at the start, or off: modern/host/main.c gives the root heap the room it needs only when it
+// is on then, so turning it on waits for a restart; on 64-bit hosts the heap always has the room)
+int port_outdoor_ftr(void) {
+    static int row = -2, atStart = -1;
+    int on = row_on("ACWW_OUTDOOR_FTR", &row);
+    if (sizeof(void *) == 8) return on;
+    if (atStart < 0) atStart = on;
+    return atStart && on;
+}
 int gpu3d_wide_wanted(void);  // (gpu3d/gpu3d_geom.c: ACWW_WIDE)
 int port_wide_ranges(void) {
     static int on = -1;

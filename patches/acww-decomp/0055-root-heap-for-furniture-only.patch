@@ -1,0 +1,41 @@
+From a6d1369d33b5dc63ca3a24e9d1d8ceafacc2d9a0 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Sun, 29 Nov 2026 20:45:07 +0100
+Subject: [PATCH] Host: the 3DS's larger root heap only with "Furniture
+ outdoors"
+
+host_root_heap_region (ENHANCED_PORT, 32-bit hosts): the root heap's own block, 1 MB larger than the DS's, only
+when port_outdoor_ftr() is on at the start; otherwise it stays in the DS's arena as in every other build, so an
+enhanced 3DS build without the option uses the memory the DS's layout does. 64-bit hosts keep their 8 MB block.
+---
+ modern/host/main.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/modern/host/main.c b/modern/host/main.c
+index bd56a63..f6e642c 100644
+--- a/modern/host/main.c
++++ b/modern/host/main.c
+@@ -177,7 +177,8 @@ void host_heap_check(void) {
+ // The root heap's memory on 64-bit hosts (Heap_InitSystem): the game's objects are larger there (pointers), so the
+ // DS's main RAM arena (about 1.4 MB for the root heap) runs out; the heap gets a larger block of its own instead
+ // (anywhere: whole pages, host_plat_pages_alloc). The enhanced port's 32-bit builds (the 3DS) too, 1 MB larger than
+-// the DS's: furniture outdoors runs the rooms' furniture manager in town, which the DS's town has no room for.
++// the DS's, when "Furniture outdoors" is on at the start: it runs the rooms' furniture manager in town, which the DS's
++// town has no room for (without it the root heap stays in the DS's arena, as on the DS).
+ 
+ // ::operator delete (newdelete.cpp): is p a block of the game's heaps? They are in the game's memory blocks
+ // (include/host_mem.h: the main RAM block and the arenas), the game's data and bss (a heap in a static buffer) or,
+@@ -192,6 +193,10 @@ void host_root_heap_bounds(uintptr_t *lo, uintptr_t *hi) {
+ 
+ void *host_root_heap_region(unsigned int *size) {
+     // (*size: the DS's root heap size; 32-bit hosts, the enhanced port: that and 1 MB)
++#ifdef ENHANCED_PORT
++    extern int port_outdoor_ftr(void);  // (include/port_options.h; on 32-bit hosts it stays as it is at the start)
++    if (sizeof(void *) == 4 && !port_outdoor_ftr()) return 0;
++#endif
+     const unsigned int kSize = sizeof(void *) == 8 ? 8u << 20 : ((*size + (1u << 20)) + 0xfff) & ~0xfffu;
+     void *p = host_plat_pages_alloc(kSize);
+     if (!p) return 0;
+-- 
+2.43.0
+

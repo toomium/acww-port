@@ -77,7 +77,8 @@ int port_pattern_alpha(void);
 // "Furniture outdoors": furniture dropped in town stands there as in a room, turned the way the player faced: the rooms'
 // furniture manager and its actors run in town (modern/port/outdoor_ftr.cpp; src/ov004/unk_ov004_02233074.cpp
 // FtrMgr_UpdateTown; src/ov003/unk_ov003_022192b4.cpp, src/main/unk_02041e00.cpp). The squares a piece of 2 or 4 covers
-// hold 0xf031 (also in the save); the town map is put right when a town loads (option off: none).
+// hold 0xf031 (also in the save); the town map is put right when a town loads (option off: none). On 32-bit hosts
+// turned on only by a restart (modern/host/main.c: the root heap's extra room is given at the start).
 int port_outdoor_ftr(void);
 void Port_FtrBeginDraw(void *fieldObjects);  // FieldObj_DrawUnits starts a frame
 void Port_FtrRelease(void);                  // the field's objects are deleted (the scene ends)
