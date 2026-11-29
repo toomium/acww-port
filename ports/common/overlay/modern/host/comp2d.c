@@ -1008,9 +1008,24 @@ static int screen_unchanged(int s, int e, u32 used, u32 cpuBg, const void *textu
     u32 h = 2166136261u ^ (u32)e, drawnBefore = sBgDrawn;
     if (!cpu) {
         if (with3d) h = hash32(h, &texture3d, sizeof texture3d);
+#ifdef ENHANCED_PORT
+        // (lines 1-191 and their OBJ priorities hashed again only when the 2D renderer made them again,
+        // Gpu2dLayers.lineSerial: in town it keeps them in most frames; line 0 it makes in every frame)
+        static u32 restHash[2], restSerial[2] = {~0u, ~0u};
+        if (L->lineSerial[e] != restSerial[e]) {
+            u32 r = hash32(2166136261u, &L->line[e][1], sizeof L->line[e] - sizeof L->line[e][0]);
+            restHash[e] = hash32(r, &L->objPrio[e][1], sizeof L->objPrio[e] - 1);
+            restSerial[e] = L->lineSerial[e];
+        }
+        h = hash32(h, &L->line[e][0], sizeof L->line[e][0]);
+        h = hash32(h, &restHash[e], sizeof restHash[e]);
+        h = hash32(h, L->ref[e], sizeof L->ref[e]);
+        h = hash32(h, &L->objPrio[e][0], 1);
+#else
         h = hash32(h, L->line[e], sizeof L->line[e]);
         h = hash32(h, L->ref[e], sizeof L->ref[e]);
         h = hash32(h, L->objPrio[e], sizeof L->objPrio[e]);
+#endif
 #ifdef ENHANCED_PORT
         h = hash32(h, &L->margin[e], sizeof L->margin[e]);
         h = hash32(h, &L->iris, sizeof L->iris);

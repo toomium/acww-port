@@ -1,0 +1,54 @@
+From 6677cbb1aeac727c7e680b1bc4545e75e37db164 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Mon, 30 Nov 2026 00:53:05 +0100
+Subject: [PATCH] 2D: Gpu2dLayers.lineSerial, bumped when an engine's lines are
+ made again
+
+The ports' compositor hashes each screen's line states (192 of them, about 15 KB an engine) every frame to see
+whether the screen must be drawn again. Since patch 0038 the 2D renderer keeps an engine's lines 1-191 and their OBJ
+priorities from the frame before in most frames in town; it now says when it didn't: lineSerial[n] goes up each
+time those lines are made again (gpu2d_draw_layers, and render_line's layers when they aren't deferred). Line 0 is
+made in every frame and gets no serial. Only for the ports (ENHANCED_PORT); nothing else reads it.
+---
+ modern/host/gpu2d/gpu2d.c | 4 ++++
+ modern/host/gpu2d/gpu2d.h | 2 ++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/modern/host/gpu2d/gpu2d.c b/modern/host/gpu2d/gpu2d.c
+index 6c1b176..b216e8c 100644
+--- a/modern/host/gpu2d/gpu2d.c
++++ b/modern/host/gpu2d/gpu2d.c
+@@ -979,6 +979,7 @@ void gpu2d_draw_layers(int record) {
+             check[n] = 1, keep[n] = 0, memcpy(was[n], sLayers->line[n], sizeof was[n]), memcpy(wasPrio[n], sLayers->objPrio[n], sizeof wasPrio[n]);
+     }
+     sKeepDrawn = r->serial;
++    for (int n = 0; n < 2; n++) sLayers->lineSerial[n] += !keep[n];
+ #endif
+     for (int line = 0; line < SCREEN_H; line++) {
+         for (; applied < r->lines[0][line][G2L_PALETTE]; applied++) work[r->change[applied].index] = r->change[applied].value;
+@@ -1116,6 +1117,9 @@ void gpu2d_render_frame(const Gpu2dFrameInput *in) {
+         return;
+     }
+     if (sLayers) {
++#ifdef ENHANCED_PORT
++        sLayers->lineSerial[0]++, sLayers->lineSerial[1]++;  // (render_line made them)
++#endif
+         sLayers->topEngine = top_engine();
+         for (int n = 0; n < 2; n++) {
+             sLayers->bgGran[n] = sEngine[n].bgGran;
+diff --git a/modern/host/gpu2d/gpu2d.h b/modern/host/gpu2d/gpu2d.h
+index e2f5301..98b6094 100644
+--- a/modern/host/gpu2d/gpu2d.h
++++ b/modern/host/gpu2d/gpu2d.h
+@@ -109,6 +109,8 @@ typedef struct Gpu2dLayers {
+     uint32_t optSerial;
+     int optPageY, optBtnY;
+     Gpu2dBgAnchor bgAnchor[2];    // per engine (gpu2d_bg_anchor), for this frame
++    uint32_t lineSerial[2];       // per engine: one more each time its lines 1-191 (line, objPrio) are made again,
++                                  // not kept from the frame before (line 0 is made in every frame)
+ #endif
+ } Gpu2dLayers;
+ 
+-- 
+2.43.0
+
