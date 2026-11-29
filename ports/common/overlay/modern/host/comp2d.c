@@ -96,6 +96,8 @@ typedef struct {
     u16 map[64 * 64];          // the map entries the texture shows (affine: 8-bit ones)
     u8 chars[0x10000];         // the tile data it was decoded from
     u8 pal[0x200];             // and the BG palette
+    u8 raw[0x2000];            // the map's bytes as in VRAM (rawLen of them; 0: not kept, too large)
+    u32 rawLen, charLen;       // and how much of the tile data the map uses (in 1 KB pieces)
 } BgTex;
 static BgTex sBgTex[2][4];
 static u16 sTmpMap[64 * 64];
@@ -207,6 +209,24 @@ static BgTex *bg_texture(int e, int n, const Gpu2dLineState *s) {
     // the map first: the tiles it uses (up to the highest one) are those to compare
     int tw = w / 8, th = h / 8, drawn = 0;
     u32 tileBytes = color256 ? 64 : 32;
+    // (the map's bytes, one stretch in VRAM: a text BG's 2 KB blocks follow each other. The same bytes and the same
+    // tile data under them: the texture, its period and its opacity are as they were, nothing to compare entry by
+    // entry; in town most of the frames drawn)
+    static u8 raw[sizeof t->raw];
+    u32 rawLen = (u32)(tw * th) * (kind == 2 ? 1u : 2u);
+    if (rawLen <= sizeof raw) {
+        vram_copy(raw, gran, mask, mb, rawLen);
+        if (!full && t->rawLen == rawLen && !memcmp(raw, t->raw, rawLen)) {
+            u32 o = 0;
+            for (; o < t->charLen; o += 1024) {
+                u32 a = (cb + o) & mask;
+                if (memcmp(gran[a >> 14] + (a & 0x3fff), t->chars + o, 1024)) break;
+            }
+            if (o >= t->charLen) return t;
+        }
+        memcpy(t->raw, raw, rawLen);
+    }
+    t->rawLen = rawLen <= sizeof raw ? rawLen : 0;
     read_map(sTmpMap, gran, mask, mb, tw, th, kind);
     u32 maxTile = max_tile(sTmpMap, tw * th, kind);
     // the tile data, compared where it is in 1 KB pieces (in one 16 KB granule each: the character base is in 16 KB
@@ -223,6 +243,7 @@ static BgTex *bg_texture(int e, int n, const Gpu2dLineState *s) {
                 dirty[k] = memcmp(src + (k * tileBytes - o), t->chars + k * tileBytes, tileBytes) != 0;
         memcpy(t->chars + o, src, 1024);
     }
+    t->charLen = len;
     for (int ty = 0; ty < th; ty++)
         for (int tx = 0; tx < tw; tx++) {
             u16 entry = sTmpMap[ty * tw + tx];
