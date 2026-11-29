@@ -105,8 +105,9 @@ static BOOL solid_ftr(s32 x, s32 z) {
     u16 *t = tile(x, z);
     return t && is_ftr(*t) && leaf_find(key_of(x, z)) < 0 && !TownBlockMap_IsBuried(gSceneBlockMap, x, z);
 }
-// a piece other than the one at (ax, az) covering square (x, z) (footprints reach one square: 2x1, 2x2)
-static BOOL covered_by_other(s32 x, s32 z, s32 ax, s32 az) {
+// a piece other than the one at (ax, az) covering square (x, z) (footprints reach one square: 2x1, 2x2); its square
+// in (*ox, *oz) when asked
+static BOOL covered_by_other(s32 x, s32 z, s32 ax, s32 az, s32 *ox = 0, s32 *oz = 0) {
     for (s32 dz = -1; dz <= 1; dz++)
         for (s32 dx = -1; dx <= 1; dx++) {
             s32 px = x + dx, pz = z + dz;
@@ -115,7 +116,10 @@ static BOOL covered_by_other(s32 x, s32 z, s32 ax, s32 az) {
             u32 n = footprint(&fp, tile(px, pz));
             for (u32 i = 1; i < n; i++) {
                 FtrTile *t = FtrFootprint_GetTileOffset(&fp, i);
-                if (px + t->x == x && pz + t->z == z) return TRUE;
+                if (px + t->x == x && pz + t->z == z) {
+                    if (ox) *ox = px, *oz = pz;
+                    return TRUE;
+                }
             }
         }
     return FALSE;
@@ -148,20 +152,34 @@ static void rescan(BOOL on) {
 }
 
 
+// the piece on square (x, z): standing there, or covering it with one of its other squares (0xf031); its own square in
+// (*px, *pz)
+static BOOL piece_on(s32 x, s32 z, s32 *px, s32 *pz) {
+    if (solid_ftr(x, z)) return *px = x, *pz = z, TRUE;
+    u16 *t = tile(x, z);
+    return t && *t == COVERED && covered_by_other(x, z, -1, -1, px, pz);
+}
+
 // PlayerActor_FieldInteractAt (B: picking up): the square ahead is the player's own when a piece's collider stopped
-// them (the game looks 0xccd ahead, the collider keeps them about that far from the piece's square): the piece's
-// square one step further, when a piece stands there
+// them (the game looks 0xccd ahead, the collider keeps them about that far from the piece's square): the piece one
+// step further, when one stands or reaches there. The game picks up what stands on the square it is given, so a
+// piece's other square (0xf031: the second of a 2x1, three of a 2x2's) gives the piece's own square.
 extern "C" void Port_FtrReachAhead(void *player, VecFx32 *v) {
     if (!port_outdoor_ftr() || !Scene_InTown()) return;
-    s32 x, z;
+    s32 x, z, px, pz;
     FieldPos_ToUnit(&x, &z, v);
     if (solid_ftr(x, z)) return;
-    Actor *p = (Actor *)player;
-    static const s32 kFar = 0xccd * 2;
-    VecFx32 t;
-    PlayerActor_OffsetByAngle(&t, p, &p->position, &p->rotY, &kFar);
-    FieldPos_ToUnit(&x, &z, &t);
-    if (solid_ftr(x, z)) *v = t;
+    if (!piece_on(x, z, &px, &pz)) {
+        Actor *p = (Actor *)player;
+        static const s32 kFar = 0xccd * 2;
+        VecFx32 t;
+        PlayerActor_OffsetByAngle(&t, p, &p->position, &p->rotY, &kFar);
+        FieldPos_ToUnit(&x, &z, &t);
+        if (!piece_on(x, z, &px, &pz)) return;
+    }
+    s32 c[3];
+    FieldPos_FromUnitCenter(c, px, pz);
+    v->x = c[0], v->z = c[2];
 }
 
 // FtrMgr_UpdateTown: the piece standing on unit (x, z) (not a tree's leaf, not buried), 0 if none
