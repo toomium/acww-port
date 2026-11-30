@@ -323,7 +323,22 @@ static void frame_close(void) {
     {
         HOST_PROF_ON(gPicaProf, PROF_FEND);
         u64 t0 = times_now();
-        C3D_FrameEnd(0);
+        // C3D_FrameEnd(0) asks the GSP (core 1, beside the sound) to flush the whole linear heap from the data cache,
+        // every frame (libcitro3d.a disassembled: GSPGPU_FlushDataCache(__ctru_linear_heap, its size) unless the
+        // flags have GX_CMDLIST_FLUSH). ACWW_PICA_HEAPFLUSH=0 (a test, off by default): the frame's commands split
+        // and flushed here as frame_open does, so that C3D_FrameEnd has none left to send with that flag (which
+        // stalled the GPU, 2026-11-02), and the flag only leaves out the heap's flush; everything else the GPU reads
+        // is flushed where it is written (pdisp_flush). Azahar has no data cache: only hardware shows whether
+        // something was missed (stale or garbled textures, vertices, 2D).
+        static int heap = -1;
+        if (heap < 0) heap = !getenv("ACWW_PICA_HEAPFLUSH") || atoi(getenv("ACWW_PICA_HEAPFLUSH"));
+        if (heap) C3D_FrameEnd(0);
+        else {
+            u32 *start = gpuCmdBuf;
+            C3D_FrameSplit(0);
+            pdisp_flush(start, (u32)(gpuCmdBuf - start) * 4);
+            C3D_FrameEnd(GX_CMDLIST_FLUSH);
+        }
         times_add(PT_FEND, t0);
     }
     sOpen = 0;
