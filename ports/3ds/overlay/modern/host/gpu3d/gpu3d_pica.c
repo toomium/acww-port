@@ -250,49 +250,59 @@ typedef struct {
     int trans, blend, depthEq, depthWrite, fog, id, wbuffer;
 } State;
 
-static void apply(const State *s, const G3RenderState *r) {
-    C3D_TexEnv *e = C3D_GetTexEnv(0);
-    C3D_TexEnvInit(e);
-    if (s->mode == 0) {
-        C3D_TexEnvSrc(e, C3D_Both, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
-        C3D_TexEnvFunc(e, C3D_Both, GPU_REPLACE);
-    } else if (s->mode == 1) {
-        C3D_TexEnvSrc(e, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
-        C3D_TexEnvFunc(e, C3D_Both, GPU_MODULATE);
-    } else {  // decal: the texture over the vertex colour by the texel's alpha, the polygon's alpha
-        C3D_TexEnvSrc(e, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_TEXTURE0);
-        C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
-        C3D_TexEnvFunc(e, C3D_RGB, GPU_INTERPOLATE);
-        C3D_TexEnvSrc(e, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+// The GPU's state for s, after `was`, the state set last in this picture (NULL: none yet, all of it): only the parts
+// that differ set again. Each citro3d call marks its part for the next draw to send to the GPU; setting all of them at
+// every change (mostly only the texture changes) was a quarter of the 3D's draw loop (Azahar).
+static void apply(const State *s, const State *was, const G3RenderState *r) {
+    if (!was || was->mode != s->mode) {
+        C3D_TexEnv *e = C3D_GetTexEnv(0);
+        C3D_TexEnvInit(e);
+        if (s->mode == 0) {
+            C3D_TexEnvSrc(e, C3D_Both, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(e, C3D_Both, GPU_REPLACE);
+        } else if (s->mode == 1) {
+            C3D_TexEnvSrc(e, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(e, C3D_Both, GPU_MODULATE);
+        } else {  // decal: the texture over the vertex colour by the texel's alpha, the polygon's alpha
+            C3D_TexEnvSrc(e, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_TEXTURE0);
+            C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+            C3D_TexEnvFunc(e, C3D_RGB, GPU_INTERPOLATE);
+            C3D_TexEnvSrc(e, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(e, C3D_Alpha, GPU_REPLACE);
+        }
+    }
+    if (!was) {
+        C3D_TexEnv *e = C3D_GetTexEnv(1);  // the colour premultiplied by alpha
+        C3D_TexEnvInit(e);
+        C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
+        C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, GPU_TEVOP_RGB_SRC_COLOR);
+        C3D_TexEnvFunc(e, C3D_RGB, GPU_MODULATE);
+        C3D_TexEnvSrc(e, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
         C3D_TexEnvFunc(e, C3D_Alpha, GPU_REPLACE);
     }
-    e = C3D_GetTexEnv(1);  // the colour premultiplied by alpha
-    C3D_TexEnvInit(e);
-    C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
-    C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, GPU_TEVOP_RGB_SRC_COLOR);
-    C3D_TexEnvFunc(e, C3D_RGB, GPU_MODULATE);
-    C3D_TexEnvSrc(e, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
-    C3D_TexEnvFunc(e, C3D_Alpha, GPU_REPLACE);
-    if (s->tex) {
+    if (s->tex && (!was || was->tex != s->tex || was->wrap != s->wrap)) {
         C3D_TexSetWrap(s->tex, (GPU_TEXTURE_WRAP_PARAM)(s->wrap & 0xff), (GPU_TEXTURE_WRAP_PARAM)(s->wrap >> 8));
         C3D_TexBind(0, s->tex);
     }
     // alpha 0 never drawn; DISP3DCNT bit 2: only above ALPHA_TEST_REF (5 bits; the GPU's 8 keep the order)
-    C3D_AlphaTest(true, GPU_GREATER, r->dispcnt & 4 ? (r->alphaRef * 255 + 15) / 31 : 0);
+    if (!was) C3D_AlphaTest(true, GPU_GREATER, r->dispcnt & 4 ? (r->alphaRef * 255 + 15) / 31 : 0);
     // depth = -z / w, or -z for the W-buffer: the DS's 0-1, nearer smaller (not reversed as citro3d's own set-up: the
     // GPU computes depth in 24-bit floats, which are much finer near 0 than near 1, and the DS's depths are small)
-    C3D_DepthMap(!s->wbuffer, -1.0f, 0.0f);
-    C3D_DepthTest(true, s->depthEq ? GPU_LEQUAL : GPU_LESS, s->depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
-    if (s->trans) {
-        // not over its own ID (bits 0-6), which it then writes; the fog flag cleared unless it has fog
-        C3D_StencilTest(true, GPU_NOTEQUAL, 0x40 | s->id, 0x7f, s->fog ? 0x7f : 0xff);
-        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_MAX, GPU_ONE, s->blend ? GPU_ONE_MINUS_SRC_ALPHA : GPU_ZERO, GPU_ONE,
-                       GPU_ONE);
-    } else {
-        C3D_StencilTest(true, GPU_ALWAYS, s->fog ? 0x80 : 0, 0xff, 0x80);
-        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    if (!was || was->wbuffer != s->wbuffer) C3D_DepthMap(!s->wbuffer, -1.0f, 0.0f);
+    if (!was || was->depthEq != s->depthEq || was->depthWrite != s->depthWrite)
+        C3D_DepthTest(true, s->depthEq ? GPU_LEQUAL : GPU_LESS, s->depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
+    if (!was || was->trans != s->trans || was->id != s->id || was->fog != s->fog || was->blend != s->blend) {
+        if (s->trans) {
+            // not over its own ID (bits 0-6), which it then writes; the fog flag cleared unless it has fog
+            C3D_StencilTest(true, GPU_NOTEQUAL, 0x40 | s->id, 0x7f, s->fog ? 0x7f : 0xff);
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_MAX, GPU_ONE, s->blend ? GPU_ONE_MINUS_SRC_ALPHA : GPU_ZERO, GPU_ONE,
+                           GPU_ONE);
+        } else {
+            C3D_StencilTest(true, GPU_ALWAYS, s->fog ? 0x80 : 0, 0xff, 0x80);
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        }
     }
-    C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_REPLACE);
+    if (!was) C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_REPLACE);
 }
 
 static void state_of(State *s, const G3RenderState *r, u32 attr, u32 texparam, u32 texpal, int trans, int wbuffer) {
@@ -565,7 +575,7 @@ static void render(const G3RenderState *r, void *vertices, u32 *color, u32 *dept
                 State s;
                 state_of(&s, r, b->attr, b->texparam, b->texpal, b->trans, b->wbuffer);
                 if (!have || memcmp(&s, &cur, sizeof s)) {
-                    apply(&s, r);
+                    apply(&s, have ? &cur : 0, r);
                     cur = s;
                     have = 1;
                 }
@@ -668,7 +678,7 @@ static void render(const G3RenderState *r, void *vertices, u32 *color, u32 *dept
         if (!have || memcmp(&s, &cur, sizeof s)) {
             if (nv > first) C3D_DrawArrays(GPU_TRIANGLES, first, nv - first);
             first = nv;
-            apply(&s, r);
+            apply(&s, have ? &cur : 0, r);
             cur = s;
             have = 1;
         }
