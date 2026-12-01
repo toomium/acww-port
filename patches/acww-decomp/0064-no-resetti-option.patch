@@ -1,0 +1,38 @@
+From 8efbaa89beac70d3517e2df3e0337f99a00083a3 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Tue, 1 Dec 2026 18:46:32 +0100
+Subject: [PATCH] Option ACWW_NO_RESETTI: no Mr. Resetti after a game ended
+ without saving
+
+SaveData::setupContinue sets Resetti's visit (and counts the reset) when the player's "playing" flag is still set at
+the start. With ACWW_NO_RESETTI=1 (port_no_resetti, include/port_options.h) neither happens; the town starts as after
+a save. Only under ENHANCED_PORT; the DS's behaviour is unchanged.
+---
+ src/main/unk_0209dc94.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/main/unk_0209dc94.cpp b/src/main/unk_0209dc94.cpp
+index 9ca7920..923d824 100644
+--- a/src/main/unk_0209dc94.cpp
++++ b/src/main/unk_0209dc94.cpp
+@@ -1,4 +1,5 @@
+ #include "types.h"
++#include "port_options.h"
+ #include "save/SaveData.h"
+ #include "game/ReddShop.h"
+ #include "game/Unk_020aec00.h"
+@@ -301,7 +302,11 @@ void SaveData::setupContinue() {
+     if (Scene_GetCurrent() == 6) {
+         if (VillagerStates_GetBirthdayVisitor() == -1) {
+             if (a->testFlag(0x23) == 0) {
++#ifdef ENHANCED_PORT
++                if (a->testFlag(2) != 0 && !port_no_resetti()) {
++#else
+                 if (a->testFlag(2) != 0) {
++#endif
+                     ((PlayerSpNpcRecord *)a->getSpNpcRecord())->addResetCount();
+                     TownSessionState_GetResettiFlag(TownSessionState_Get())->set(1);
+                 }
+-- 
+2.43.0
+

@@ -88,6 +88,11 @@ int port_new_leaf_controls(void) {
     if (row == -2) row = row_of("ACWW_NL_CONTROLS");
     return row >= 0 && opt_get(row);
 }
+int port_no_resetti(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("ACWW_NO_RESETTI") && atoi(getenv("ACWW_NO_RESETTI"));
+    return on;
+}
 int gpu3d_wide_wanted(void);  // (gpu3d/gpu3d_geom.c: ACWW_WIDE)
 int port_wide_ranges(void) {
     static int on = -1;
