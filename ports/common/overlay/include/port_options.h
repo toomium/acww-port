@@ -45,9 +45,9 @@ static inline unsigned port_key_pockets(void) { return port_new_leaf_controls() 
 // Stacked fruit: 2 to PORT_FRUIT_MAX of a fruit (0x1518 + f, f 0-4) as one item, 0x1570 + f * 8 + n - 2. No DS item
 // has these codes (the item tables end at 0x156d); their info records are the fruit's (port_item_record), the price
 // the fruit's times n (Item_GetPrice). A stack leaves the pockets one fruit at a time where it is dropped, buried or
-// given to an NPC (Pocket_GetItem / Pocket_RemoveItem, a villager's errand); Nook's sell menu takes it whole at that
-// price; the pocket menu shows the count in the icon and has "Take One"; the other ways a stack
-// leaves the pockets are not handled yet.
+// given to an NPC (Pocket_GetItem / Pocket_RemoveItem, a villager's errand); a villager who buys or swaps a fruit
+// finds it in a stack too (Pocket_FindItem) and takes one; Nook's sell menu takes it whole at that price; the pocket
+// menu shows the count in the icon and has "Take One".
 #define PORT_FRUIT_MAX 9
 static inline int port_fruit_kind(unsigned v) {  // 0-4 for a fruit or a stack of it, else -1
     if (v >= 0x1518 && v <= 0x151c) return (int)(v - 0x1518);
