@@ -1,0 +1,34 @@
+From fe0e7a3eadf961a2a9e7128a6abab965dc0eaf85 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Tue, 1 Dec 2026 18:07:41 +0100
+Subject: [PATCH] 64-bit: the choice tag's two strings read as pointers, not 4
+ bytes apart (the crash in Resetti's talk on a Switch)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+MsgTag::readArgBytes8Strings2 (the tag that fills a four-way choice and its two end texts, e.g. Resetti's slider
+"how sorry are you?") kept its two MsgString pointers in a local array and read them back 4 bytes apart, as on the
+DS. On a 64-bit build the second read took the first pointer's upper half and the second's lower half (Atmosphère
+crash report on a Switch: data abort in StrBuf_Clear, this = 0xcdaa0d6c00000046 for 0x00000046cdaa0d6c), so the game
+crashed as soon as such a choice came up. The array is now indexed; the DS's behaviour is unchanged.
+---
+ src/main/unk_020a6974.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/main/unk_020a6974.cpp b/src/main/unk_020a6974.cpp
+index 4f0ba9a..2ef4c9f 100644
+--- a/src/main/unk_020a6974.cpp
++++ b/src/main/unk_020a6974.cpp
+@@ -1338,7 +1338,7 @@ u32 MsgTag::readArgBytes8Strings2(u8 *a1, u8 *a2, u8 *a3, u8 *s0, u8 *s1, u8 *s2
+     char *p = args + argLen + 1;
+     u32 total = 1;
+     for (u32 i = 0; i < 2; i++) {
+-        MsgString *t = *(MsgString **)((u8 *)L.arr + i * 4);
++        MsgString *t = L.arr[i];  // (the DS read them 4 bytes apart: its pointers are 32-bit)
+         t->setLine((u8 *)p);
+         u32 n = t->length + 1;
+         total += n;
+-- 
+2.43.0
+
