@@ -112,13 +112,26 @@ static void transform(s32 p[4], const s32 m[16], const s32 obj[3]) {
         p[c] = (s32)((x * m[c] + y * m[4 + c] + z * m[8 + c] + 0x1000 * (s64)m[12 + c]) >> 12);
 }
 
+// the colours of the pictures between (pair): for the list paired last, each matrix's pair in the list before + 1 (0:
+// none) and the list before's vertices under each of its matrices, in order, so that a vertex's colour goes from its
+// pair's (the vertex in the same place under the paired matrix, with the same object coordinates and texture
+// coordinates) to its own as its position does: the lighting, worked out by the game 20 times a second, otherwise
+// jumps while the ground glides. Only where both drew as many vertices under the two: a polygon culled in one of them
+// (a waving flag's back) moves the places, and a vertex took another's colour at the same spot (the flag flickered)
+static const List *sColList, *sColPrev;
+static u16 sColPair[MAX_SEGS], sColStart[MAX_SEGS + 1];
+static u16 *sColVert;  // LIST_VERTS (made by the first pair: none where the pictures between are off)
+
 // the list's vertices again into out at t (16 bits) between their seg's pair: each from its object coordinates
-// through the paired matrix (m0) and its own (m), the two positions interpolated, the colours and texture coordinates
-// as drawn; returns the vertices whose position differs from the list's (t = 1: none). The positions, not the
+// through the paired matrix (m0) and its own (m), the two positions interpolated, the colours too where the vertex
+// has its pair (sColPair), the texture coordinates as drawn; returns the vertices whose position differs from the list's (t = 1: none). The positions, not the
 // matrices, are interpolated: vertices the game made the same in both pictures (a seam between two pieces, a decal on
 // a surface) stay the same between them, where a matrix rounded element by element moved them apart.
 static int replay(const List *l, s64 t, PVertex *out) {
     int differ = 0;
+    const int col = t < 0x10000 && l == sColList && sColVert;
+    u16 nth[MAX_SEGS];  // (a vertex's place under its matrix: as pair counts the list before's)
+    if (col) memset(nth, 0, sizeof(u16) * (size_t)l->nseg);
     for (int k = 0; k < l->nbatch; k++) {
         const Batch *b = &l->batch[k];
         if (b->gpu) continue;  // (its indices, not vertices: render() moves its matrix instead, sGpuT)
@@ -130,6 +143,19 @@ static int replay(const List *l, s64 t, PVertex *out) {
             const Rec *r = &l->rec[i];
             out[i] = l->v[i];
             if (r->seg == NO_SEG) continue;
+            if (col && sColPair[r->seg]) {
+                int ps = sColPair[r->seg] - 1, n = nth[r->seg]++;
+                if (sColStart[ps] + n < sColStart[ps + 1]) {
+                    int pv = sColVert[sColStart[ps] + n];
+                    const Rec *q = &sColPrev->rec[pv];
+                    if (q->obj[0] == r->obj[0] && q->obj[1] == r->obj[1] && q->obj[2] == r->obj[2] &&
+                        sColPrev->v[pv].tc[0] == l->v[i].tc[0] && sColPrev->v[pv].tc[1] == l->v[i].tc[1])
+                        for (int c = 0; c < 3; c++) {
+                            int a = sColPrev->v[pv].col[c], d = l->v[i].col[c] - a;
+                            out[i].col[c] = (u8)(a + (int)((d * t) >> 16));
+                        }
+                }
+            }
             int j = -1;
             for (int c = 0; c < 3 && j < 0; c++) {
                 const Rec *q = recent[c] < 0 ? 0 : &l->rec[recent[c]];
@@ -211,15 +237,43 @@ static void pair(List *l, const List *pl) {
     }
     for (int i = 0; i < l->nseg; i++) {
         int j = sFound[i];
-        if (j >= 0 && sBest[i] == sBest[sClaim[j] - 1]) memcpy(l->seg[i].m0, pl->seg[j].m, sizeof l->seg[i].m0), paired++;
+        sColPair[i] = 0;
+        if (j >= 0 && sBest[i] == sBest[sClaim[j] - 1])
+            memcpy(l->seg[i].m0, pl->seg[j].m, sizeof l->seg[i].m0), paired++, sColPair[i] = (u16)(j + 1);
     }
     for (int i = 0; i < l->nseg; i++)
         if (sFound[i] >= 0) sClaim[sFound[i]] = 0;
     sInterpLists++, sInterpSegs += (u32)l->nseg, sInterpPaired += (u32)paired;
     sInterpBatches += (u32)l->nbatch, sInterpVerts += (u32)l->nv;
     if (paired * 2 < l->nseg) {
-        for (int i = 0; i < l->nseg; i++) memcpy(l->seg[i].m0, l->seg[i].m, sizeof l->seg[i].m0);
+        for (int i = 0; i < l->nseg; i++) memcpy(l->seg[i].m0, l->seg[i].m, sizeof l->seg[i].m0), sColPair[i] = 0;
         sInterpCuts++;
+    }
+    // the list before's vertices under each matrix, in order (the colours: replay)
+    if (!sColVert) sColVert = malloc(LIST_VERTS * sizeof *sColVert);
+    sColList = sColVert ? l : 0, sColPrev = pl;
+    if (sColVert) {
+        memset(sColStart, 0, sizeof(u16) * (size_t)(pl->nseg + 1));
+        for (int k = 0; k < pl->nbatch; k++)
+            if (!pl->batch[k].gpu)
+                for (int i = pl->batch[k].first; i < pl->batch[k].first + pl->batch[k].count; i++)
+                    if (pl->rec[i].seg != NO_SEG) sColStart[pl->rec[i].seg + 1]++;
+        // (a matrix's pair kept only with as many vertices under both)
+        u16 count[MAX_SEGS];
+        memset(count, 0, sizeof(u16) * (size_t)l->nseg);
+        for (int k = 0; k < l->nbatch; k++)
+            if (!l->batch[k].gpu)
+                for (int i = l->batch[k].first; i < l->batch[k].first + l->batch[k].count; i++)
+                    if (l->rec[i].seg != NO_SEG) count[l->rec[i].seg]++;
+        for (int i = 0; i < l->nseg; i++)
+            if (sColPair[i] && count[i] != sColStart[sColPair[i]]) sColPair[i] = 0;
+        for (int j = 0; j < pl->nseg; j++) sColStart[j + 1] += sColStart[j];
+        u16 fill[MAX_SEGS];
+        memcpy(fill, sColStart, sizeof(u16) * (size_t)pl->nseg);
+        for (int k = 0; k < pl->nbatch; k++)
+            if (!pl->batch[k].gpu)
+                for (int i = pl->batch[k].first; i < pl->batch[k].first + pl->batch[k].count; i++)
+                    if (pl->rec[i].seg != NO_SEG) sColVert[fill[pl->rec[i].seg]++] = (u16)i;
     }
     static int stats = -1;  // (ACWW_PICA_STATS=1: every 300 lists)
     if (stats < 0) stats = getenv("ACWW_PICA_STATS") && atoi(getenv("ACWW_PICA_STATS"));
