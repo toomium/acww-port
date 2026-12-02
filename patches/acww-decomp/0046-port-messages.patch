@@ -1,0 +1,36 @@
+From: acww-3ds <noreply@invalid>
+Subject: [PATCH] Messages: the port's own, served before the BMG file is
+ read
+
+BmgReader::loadMessage asks Port_BmgMessage (include/port_options.h) first: a message the port adds to one of the
+game's BMG files (by its path and index, also past the file's last one) is written into the reader's buffer with its
+attributes, and the file is not read. The game's files stay as they are. Used by "Change my look"
+(modern/port/look.cpp).
+---
+ src/main/unk_020a6974.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/main/unk_020a6974.cpp b/src/main/unk_020a6974.cpp
+index 4f0ba9a..9128da0 100644
+--- a/src/main/unk_020a6974.cpp
++++ b/src/main/unk_020a6974.cpp
+@@ -8,6 +8,9 @@
+ #include "talk/MsgTag.h"
+ #include "talk/MsgRunner.h"
+ #include "talk/BmgReader.h"
++#ifdef ENHANCED_PORT
++#include "port_options.h"
++#endif
+ #include "talk/BmgMsgAttr.h"
+ #include "talk/MsgParser.h"
+ #include "talk/EncodedStringBase.h"
+@@ -349,6 +352,9 @@ BOOL BmgReader::loadMessage(u8 *arg1) {
+     BOOL ok;
+     resetState();
+     msgIndex = *arg1;
++#ifdef ENHANCED_PORT
++    if (Port_BmgMessage(this)) return TRUE;  // a message of the port's own (include/port_options.h)
++#endif
+     BOOL r = readFileHeader();
+     ok = TRUE;
+     if (!(r & ok)) {

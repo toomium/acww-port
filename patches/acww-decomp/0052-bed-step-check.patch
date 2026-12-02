@@ -1,0 +1,30 @@
+From 589ccae568bc829df85bec1801e1c4b4cbfaa89e Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Wed, 25 Nov 2026 21:28:00 +0100
+Subject: [PATCH 2/2] Room: a bed found under the player again
+ (FtrMgr_CheckBedStep)
+
+FtrMgr_CheckBedStep's test for a bed (Unk_ov004_02234f30_Is37) compared FtrActor::kind (the behaviour kind, 0-0x2f)
+with 0x37, which it never is: the DS compares the actor's profile (offset 0xc; 0x37 is sFtrBedProfile), as
+FtrBed::checkStepTile's FtrBedKindCheck does. So FtrMgr_CheckBedStepFront / Back never found the bed and a player
+lying in one couldn't roll over or get up (PlayerActor_LieInBedReadInput). Every build.
+---
+ src/ov004/unk_ov004_02233074.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/ov004/unk_ov004_02233074.cpp b/src/ov004/unk_ov004_02233074.cpp
+index d50587d..7e5189e 100644
+--- a/src/ov004/unk_ov004_02233074.cpp
++++ b/src/ov004/unk_ov004_02233074.cpp
+@@ -362,7 +362,7 @@ extern "C" FurnitureManager *sFurnitureManager;
+ 
+ 
+ static inline BOOL Unk_ov004_02234f30_Is37(FtrActor *m) {
+-    if (m->kind == 0x37) {
++    if (m->profile == 0x37) {  // (a bed: its actor's profile, sFtrBedProfile; the DS's offset 0xc, not kind)
+         return TRUE;
+     }
+     return FALSE;
+-- 
+2.43.0
+

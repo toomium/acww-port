@@ -1,0 +1,438 @@
+From 2caa2c41aa69bf0a760b24034cfc4841343b6fac Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Wed, 25 Nov 2026 20:23:22 +0100
+Subject: [PATCH 1/2] Field: "Furniture outdoors" as the rooms' furniture
+ manager in town
+
+The option's furniture stands in town as it does in a room: the rooms' FurnitureManager (ov004) runs in town too (made
+by the port when the town is drawn), and FtrMgr_UpdateTown makes its actors for the pieces within 14 units of the
+player (one a frame, the nearest first, only where no one stands on its squares; out of the window or taken away:
+deleted). So they are drawn, animate, collide and are sat and lain on as indoors; A with empty hands at a piece the
+player touches goes to PlayerActor_RoomUseTool as in a room (the field's own A when that does nothing).
+FtrMgr_IsFurnitureUsable is TRUE in town unless wireless (the port's Port_FtrTownUsable). For the town:
+- FtrActor::setupFromSpawnArg places the actor in the acre gFtrSpawnBlockX/Z (0 in rooms); FtrActor_UpdateMtx draws
+  it on the town's curved ground (WorldCurve_ToCurved; worldMtx stays flat for the collision).
+- FtrActorGrid is 32 x 32 (ENHANCED_PORT), so the window's actors never share a cell.
+- The pool's textures (TexVramSlot::alloc, Port_FtrPoolTexKey) go to the port's own texture memory, which the town
+  leaves without a VRAM bank; FtrMgr_GetMaxFurniture there is what it holds (16), or 0 when that memory or the
+  palettes' room isn't there.
+- The root heap gets a block of its own on the 32-bit enhanced builds too (the DS's size and 1 MB, as the 64-bit
+  hosts' larger one): the manager and its pool need about 100 KB more than the DS's town leaves.
+- FtrMgr_HasActorAtTown, FtrMgr_IsTouchingTown for the port; the field's old "lamp ahead" hook is gone.
+The PC builds are unchanged (everything under ENHANCED_PORT).
+---
+ include/room/FtrActorGrid.h      |   7 +-
+ modern/host/main.c               |   6 +-
+ src/autoload_2/unk_020e8558.cpp  |   9 ++-
+ src/main/unk_02004558.cpp        |   8 ++
+ src/main/unk_02055200.cpp        |   9 +++
+ src/ov003/unk_ov003_02204ce8.cpp |   3 -
+ src/ov004/unk_ov004_02204f24.cpp |  21 +++++
+ src/ov004/unk_ov004_02233074.cpp | 132 +++++++++++++++++++++++++++++--
+ 8 files changed, 179 insertions(+), 16 deletions(-)
+
+diff --git a/include/room/FtrActorGrid.h b/include/room/FtrActorGrid.h
+index e2bcf55..c8be150 100644
+--- a/include/room/FtrActorGrid.h
++++ b/include/room/FtrActorGrid.h
+@@ -8,9 +8,14 @@ class FtrActor;
+ 
+ // The furniture actors of a room by unit (two layers of 16 x 16 actor indices; FtrActorGrid_GetInstance). Defined in
+ // src/ov004/unk_ov004_02233074.cpp (which still keeps its own copy of the class: switch it to this header).
++#ifdef ENHANCED_PORT
++#define FTR_GRID 32  // (furniture outdoors: the town's actors in a window of 31 x 31 units round the player)
++#else
++#define FTR_GRID 16
++#endif
+ class FtrActorGrid {
+ public:
+-    u8 cells[2][16][16];
++    u8 cells[2][FTR_GRID][FTR_GRID];
+     FtrActorGrid();
+     ~FtrActorGrid();
+     FtrActor *getActorAtPos(VecFx32 *p, s32 layer);
+diff --git a/modern/host/main.c b/modern/host/main.c
+index d85498e..bd56a63 100644
+--- a/modern/host/main.c
++++ b/modern/host/main.c
+@@ -176,7 +176,8 @@ void host_heap_check(void) {
+ 
+ // The root heap's memory on 64-bit hosts (Heap_InitSystem): the game's objects are larger there (pointers), so the
+ // DS's main RAM arena (about 1.4 MB for the root heap) runs out; the heap gets a larger block of its own instead
+-// (anywhere: whole pages, host_plat_pages_alloc).
++// (anywhere: whole pages, host_plat_pages_alloc). The enhanced port's 32-bit builds (the 3DS) too, 1 MB larger than
++// the DS's: furniture outdoors runs the rooms' furniture manager in town, which the DS's town has no room for.
+ 
+ // ::operator delete (newdelete.cpp): is p a block of the game's heaps? They are in the game's memory blocks
+ // (include/host_mem.h: the main RAM block and the arenas), the game's data and bss (a heap in a static buffer) or,
+@@ -190,7 +191,8 @@ void host_root_heap_bounds(uintptr_t *lo, uintptr_t *hi) {
+ }
+ 
+ void *host_root_heap_region(unsigned int *size) {
+-    const unsigned int kSize = 8u << 20;
++    // (*size: the DS's root heap size; 32-bit hosts, the enhanced port: that and 1 MB)
++    const unsigned int kSize = sizeof(void *) == 8 ? 8u << 20 : ((*size + (1u << 20)) + 0xfff) & ~0xfffu;
+     void *p = host_plat_pages_alloc(kSize);
+     if (!p) return 0;
+     *size = kSize;
+diff --git a/src/autoload_2/unk_020e8558.cpp b/src/autoload_2/unk_020e8558.cpp
+index 2a896f8..a600dcf 100644
+--- a/src/autoload_2/unk_020e8558.cpp
++++ b/src/autoload_2/unk_020e8558.cpp
+@@ -176,7 +176,7 @@ extern "C" ExpHeap *Heap_CreateRootHeap(void *p, u32 n) {
+     return h;
+ }
+ 
+-#ifdef HOST64
++#if defined(HOST64) || defined(ENHANCED_PORT)
+ extern "C" void *host_root_heap_region(unsigned int *size);  // modern/host/main.c
+ #endif
+ 
+@@ -191,10 +191,11 @@ extern "C" void Heap_InitSystem(void) {
+         uptr lo = (uptr)OS_GetArenaLo(0);
+         size = (uptr)OS_GetArenaHi(sRootHeapArenaId) - ((lo + 31) & ~(uptr)31);
+     }
+-#ifdef HOST64
++#if defined(HOST64) || defined(ENHANCED_PORT)
+     {
+-        // a larger block of its own (modern/host/main.c: the game's objects are larger on 64-bit hosts)
+-        unsigned int hs;
++        // a larger block of its own (modern/host/main.c: the game's objects are larger on 64-bit hosts; the enhanced
++        // port's additions, furniture outdoors, need room the DS's arena doesn't have)
++        unsigned int hs = size;
+         void *p = host_root_heap_region(&hs);
+         if (p != NULL) {
+             if (Heap_CreateRootHeap(p, hs) != NULL) Heap_InstallThreadSwitchCallback();
+diff --git a/src/main/unk_02004558.cpp b/src/main/unk_02004558.cpp
+index 563c079..857b56b 100644
+--- a/src/main/unk_02004558.cpp
++++ b/src/main/unk_02004558.cpp
+@@ -2579,8 +2579,16 @@ BOOL PlayerActor::isPosInReach(s32 *pos, u32 idx) {
+     return FALSE;
+ }
+ 
++#ifdef ENHANCED_PORT
++extern "C" BOOL FtrMgr_IsTouchingTown(void);  // (ov004: furniture outdoors, a piece the player touches in town)
++#endif
+ s32 PlayerActor::useHeldTool() {
+     using namespace nR;
++#ifdef ENHANCED_PORT
++    if (getHeldToolKind() == 0 && FtrMgr_IsTouchingTown() && PlayerActor_RoomUseTool(((PlayerActor *)this))) {
++        return TRUE;  // (A with empty hands at a piece: taken hold of as in a room; else the field's own)
++    }
++#endif
+     if (Unk_0200f9d4_IsOne(gFieldSceneKind)) {
+         return PlayerActor_RoomUseTool(((PlayerActor *)this));
+     } else {
+diff --git a/src/main/unk_02055200.cpp b/src/main/unk_02055200.cpp
+index 4498fbb..f406d9e 100644
+--- a/src/main/unk_02055200.cpp
++++ b/src/main/unk_02055200.cpp
+@@ -448,7 +448,16 @@ TexVramSlot::TexVramSlot() {
+ TexVramSlot::~TexVramSlot() {}
+ 
+ // Allocates the texture / 4x4 texture / palette VRAM of the sizes (none for a size 0)
++#ifdef ENHANCED_PORT
++extern "C" int Port_FtrPoolTexKey(u32 size, u32 *key);  // (modern/port/outdoor_ftr.cpp: the furniture pool made in town)
++#endif
+ BOOL TexVramSlot::alloc(u32 texSize, u32 tex4x4Size, u32 plttSize) {
++#ifdef ENHANCED_PORT
++    u32 portKey;
++    if (texSize != 0 && Port_FtrPoolTexKey(texSize, &portKey)) {
++        texKeyBase = portKey;
++    } else
++#endif
+     if (texSize != 0) {
+         texKeyBase = data_0213bc10(texSize, 0, 0);
+     }
+diff --git a/src/ov003/unk_ov003_02204ce8.cpp b/src/ov003/unk_ov003_02204ce8.cpp
+index 4ff6e96..69fc5ee 100644
+--- a/src/ov003/unk_ov003_02204ce8.cpp
++++ b/src/ov003/unk_ov003_02204ce8.cpp
+@@ -11514,9 +11514,6 @@ extern "C" BOOL PlayerActor_FieldUseTool(PlayerActor *self) {
+         StackPad12 pad;
+         VecFx32 t, s, z, va, vb, vc;
+     } l;
+-#ifdef ENHANCED_PORT
+-    if (self->actionPressed && mode == 0 && Port_FtrUse(self)) return TRUE;  // ("Furniture outdoors": a lamp ahead switched)
+-#endif
+     if (self->actionPressed) {
+         l.z.x = 0;
+         l.z.y = 0;
+diff --git a/src/ov004/unk_ov004_02204f24.cpp b/src/ov004/unk_ov004_02204f24.cpp
+index 8bd1848..cb91a7a 100644
+--- a/src/ov004/unk_ov004_02204f24.cpp
++++ b/src/ov004/unk_ov004_02204f24.cpp
+@@ -1282,6 +1282,10 @@ extern "C" void FtrActor_CalcWorldMtx(FtrActor *self, VecFx32 *a, s32 b) {
+     }
+ }
+ 
++#ifdef ENHANCED_PORT
++extern "C" BOOL Scene_InTown();
++extern "C" s32 WorldCurve_ToCurved(VecFx32 *out, const VecFx32 *in);
++#endif
+ // @02208554
+ extern "C" void FtrActor_UpdateMtx(FtrActor *self) {
+     if (self->isPreview()) {
+@@ -1297,6 +1301,18 @@ extern "C" void FtrActor_UpdateMtx(FtrActor *self) {
+     } else {
+         FtrActor_CalcWorldMtx(self, 0, 0);
+         self->worldMtx = data_021f47e0;
++#ifdef ENHANCED_PORT
++        if (Scene_InTown() && !self->stackLink.isAttached()) {
++            // (furniture outdoors: drawn on the town's curved ground, as its other objects; worldMtx stays flat for
++            // the collision and the squares)
++            VecFx32 c;
++            s32 r = WorldCurve_ToCurved(&c, &self->position);
++            Mtx43_SetTranslate(&data_021f47e0, c.x, c.y, c.z);
++            Mtx43_RotateX(&data_021f47e0, r);
++            Mtx43_RotateY(&data_021f47e0, self->rotY);
++            Mtx43_Translate(&data_021f47e0, self->modelOffset.x, self->modelOffset.y, self->modelOffset.z);
++        }
++#endif
+         if (self->footprint == 1) {
+             Mtx43_Translate(&data_021f47e0, func_01ffcb0c(0x1000 - self->drawScale, 0x1000), 0, 0);
+         }
+@@ -1459,7 +1475,12 @@ void FtrActor::setupFromSpawnArg() {
+         VecFx32 p1, p2, r;
+         volatile VecFx32 q;
+         if (!isPreview()) {
++#ifdef ENHANCED_PORT
++            extern s32 gFtrSpawnBlockX, gFtrSpawnBlockZ;  // (furniture outdoors: the town acre of the actor being made)
++            FieldPos_FromBlockUnitCenter(&position, gFtrSpawnBlockX, gFtrSpawnBlockZ, f.bits.tileX, f.bits.tileZ);
++#else
+             FieldPos_FromBlockUnitCenter(&position, 0, 0, f.bits.tileX, f.bits.tileZ);
++#endif
+             position.y = FtrMgr_GetSurfaceHeightAtPos(&position);
+             drawScale = 0x1000;
+             drawScaleY = 0x1000;
+diff --git a/src/ov004/unk_ov004_02233074.cpp b/src/ov004/unk_ov004_02233074.cpp
+index 0afef8b..d50587d 100644
+--- a/src/ov004/unk_ov004_02233074.cpp
++++ b/src/ov004/unk_ov004_02233074.cpp
+@@ -341,6 +341,16 @@ extern "C" char data_ov004_0224e96c[8];
+ extern "C" char data_ov004_0224e974[8];
+ extern "C" char data_ov004_0224e97c[8];
+ extern "C" char data_ov004_0224e984[8];
++#ifdef ENHANCED_PORT
++extern "C" BOOL Scene_InTown();
++extern "C" void Port_FtrPoolBegin(int on);
++extern "C" u32 Port_FtrTownMax(void);
++extern "C" void Port_FtrPoolEnd(void);  // (furniture outdoors: the pool's textures in the port's own texture memory)
++extern "C" u16 Port_FtrTownItem(s32 x, s32 z);  // (modern/port/outdoor_ftr.cpp: the piece on unit (x, z), or 0)
++extern "C" void FtrMgr_UpdateTown(void);
++extern "C" BOOL Port_FtrTownUsable(void);
++extern "C" BOOL Port_FtrTownClear(s32 x, s32 z, u16 item);  // (no one on its squares)
++#endif
+ extern "C" ProcProfile sFurnitureManagerProfile;
+ extern "C" char sFtrMoveAnimModelName[0x10];
+ extern "C" const char *sFtrMoveAnimModelNamePtr;
+@@ -376,6 +386,9 @@ FurnitureManager::~FurnitureManager() {
+ 
+ // @0x2235dfc unk_02235984.cpp
+ BOOL FurnitureManager::onCreate() {
++#ifdef ENHANCED_PORT
++    Port_FtrPoolBegin(Scene_InTown());
++#endif
+     if (Scene_InHouseRoom() || Scene_InVillagerHouse()) {
+         sFtrMgrTvSoundEnabled = 1;
+     }
+@@ -394,6 +407,9 @@ BOOL FurnitureManager::onCreate() {
+     }
+     sFtrMgrPool.init(FtrMgr_GetMaxFurniture(), 0x2000, 0x80, flags, (ModelSlotAllocFunc)(void *)FurnitureHeap_Create,
+                      (ModelSlotFreeFunc)FurnitureHeap_Destroy);
++#ifdef ENHANCED_PORT
++    Port_FtrPoolEnd();
++#endif
+     FtrMgr_CreateHook(this);
+     if (FtrMgr_GetMaxFurniture() > 1) {
+         TvScreen_Load(&tvScreen);
+@@ -406,6 +422,9 @@ BOOL FurnitureManager::onCreate() {
+ 
+ // @0x2235d7c unk_02235984.cpp
+ BOOL FurnitureManager::onExecute() {
++#ifdef ENHANCED_PORT
++    FtrMgr_UpdateTown();
++#endif
+     soundList.tryInit();
+     soundList.update();
+     sFtrMgrCycleCounter = (sFtrMgrCycleCounter + 1) % 0x28;
+@@ -889,8 +908,8 @@ FtrActorGrid::~FtrActorGrid() {
+ // @0x22356cc unk_022350c8.cpp
+ void FtrActorGrid::clear() {
+     for (u32 l = 0; l < 2; l++) {
+-        for (u32 y = 0; y < 16; y++) {
+-            for (u32 x = 0; x < 16; x++) {
++        for (u32 y = 0; y < FTR_GRID; y++) {
++            for (u32 x = 0; x < FTR_GRID; x++) {
+                 cells[l][y][x] = 0xff;
+             }
+         }
+@@ -899,7 +918,7 @@ void FtrActorGrid::clear() {
+ 
+ // @0x223568c unk_022350c8.cpp
+ BOOL FtrActorGrid::setCell(FtrActor *actor, s32 x, s32 y, u8 layer) {
+-    u8 *p = &cells[layer & 1][y & 15][x & 15];
++    u8 *p = &cells[layer & 1][y & (FTR_GRID - 1)][x & (FTR_GRID - 1)];
+     s32 i = FtrActorTable_GetInstance()->indexOf(actor);
+     if (i != -1) {
+         *p = i;
+@@ -910,7 +929,7 @@ BOOL FtrActorGrid::setCell(FtrActor *actor, s32 x, s32 y, u8 layer) {
+ 
+ // @0x2235648 unk_022350c8.cpp
+ BOOL FtrActorGrid::clearCell(FtrActor *actor, s32 x, s32 y, u8 layer) {
+-    u8 *p = &cells[layer & 1][y & 15][x & 15];
++    u8 *p = &cells[layer & 1][y & (FTR_GRID - 1)][x & (FTR_GRID - 1)];
+     if (FtrActorTable_GetInstance()->indexOf(actor) != -1) {
+         *p = 0xff;
+         return TRUE;
+@@ -920,7 +939,7 @@ BOOL FtrActorGrid::clearCell(FtrActor *actor, s32 x, s32 y, u8 layer) {
+ 
+ // @0x2235624 unk_022350c8.cpp
+ s32 FtrActorGrid::getIndex(s32 x, s32 y, s32 layer) {
+-    u32 c = cells[layer & 1][y & 15][x & 15];
++    u32 c = cells[layer & 1][y & (FTR_GRID - 1)][x & (FTR_GRID - 1)];
+     if (c == 0xff) {
+         return -1;
+     }
+@@ -929,7 +948,7 @@ s32 FtrActorGrid::getIndex(s32 x, s32 y, s32 layer) {
+ 
+ // @0x22355d8 unk_022350c8.cpp
+ FtrActor *FtrActorGrid::getActor(s32 x, s32 y, s32 layer) {
+-    u8 *p = &cells[layer & 1][y & 15][x & 15];
++    u8 *p = &cells[layer & 1][y & (FTR_GRID - 1)][x & (FTR_GRID - 1)];
+     u32 c = *p;
+     if (c != 0xff && c < FtrMgr_GetMaxFurniture()) {
+         if (FtrActorTable_GetInstance()->get(c) != 0) {
+@@ -1288,6 +1307,11 @@ extern "C" s32 FtrMgr_IsFurnitureUsable() {
+     if (FtrMgr_IsFurnitureEditable()) {
+         return TRUE;
+     }
++#ifdef ENHANCED_PORT
++    if (Scene_InTown()) {
++        return Port_FtrTownUsable();  // (furniture outdoors: sat on, switched; not while wireless, unsynced there)
++    }
++#endif
+     switch (Scene_GetCurrent()) {
+     case 0x1f:
+     case 0x21:
+@@ -3321,6 +3345,9 @@ extern "C" s32 FtrMgr_PickFurnitureComment(u32 key) {
+ 
+ // @0x2234af8 unk_02234774.cpp
+ extern "C" u32 FtrMgr_GetMaxFurniture() {
++#ifdef ENHANCED_PORT
++    if (Scene_InTown()) return Port_FtrTownMax();  // (furniture outdoors: the manager runs in town too)
++#endif
+     return Scene_GetMaxFurniture(Scene_GetCurrent());
+ }
+ 
+@@ -3339,6 +3366,9 @@ extern "C" void FtrMgr_CreateHook(void *) {
+ 
+ // @0x2234a48 unk_02234774.cpp
+ extern "C" void FtrMgr_SpawnAllFromMap(void *) {
++#ifdef ENHANCED_PORT
++    if (Scene_InTown()) return;  // (the town's furniture is spawned per acre)
++#endif
+     BlockMap *g = gSceneBlockMap;
+     MapBlock *cells;
+     if ((u32)g->width > 0 && (u32)g->height > 0 && g->blocks != NULL) {
+@@ -3362,6 +3392,96 @@ extern "C" void FtrMgr_SpawnAllFromMap(void *) {
+     }
+ }
+ 
++#ifdef ENHANCED_PORT
++// Furniture outdoors: the town's pieces within WINDOW units of the player are furniture actors, as a room's are (the
++// grid, FTR_GRID units a side, holds them without two on a cell). One is made a frame, the nearest piece without one
++// first; one out of the window, or whose piece was taken away, is deleted, and a full table gives up its farthest
++// actor for a nearer piece.
++extern "C" s32 gFtrSpawnBlockX, gFtrSpawnBlockZ;  // (FtrActor::setupFromSpawnArg: the acre of the one being made)
++static inline s32 FtrMgr_TownDist(s32 dx, s32 dz) {
++    if (dx < 0) dx = -dx;
++    if (dz < 0) dz = -dz;
++    return dx > dz ? dx : dz;
++}
++extern "C" void FtrMgr_UpdateTown(void) {
++    const s32 WINDOW = FTR_GRID / 2 - 2;  // (a piece's squares reach a unit beyond it)
++    if (!Scene_InTown()) {
++        return;
++    }
++    Actor *p = (Actor *)PlayerActor_GetActor(4);
++    if (p == NULL) {
++        return;
++    }
++    s32 px, pz;
++    FieldPos_ToUnit(&px, &pz, &p->position);
++    FtrActorTable *tab = FtrActorTable_GetInstance();
++    s32 far = -1, farDist = -1;
++    for (u32 i = 0; i < FtrMgr_GetMaxFurniture(); i++) {
++        FtrActor *a = tab->get(i);
++        if (a == NULL) {
++            continue;
++        }
++        s32 x, z;
++        u16 it = 0;
++        if (a->findOwnTile(&x, &z, NULL, 0)) {  // (the square holding its piece: a 2x2 piece stands between its squares)
++            it = Port_FtrTownItem(x, z);
++        } else {
++            FieldPos_ToUnit(&x, &z, &a->position);
++        }
++        s32 d = FtrMgr_TownDist(x - px, z - pz);
++        if (d > WINDOW || it == 0 || Item_GetFurnitureIndex(&it) != (s32)FtrActor_GetFtrIndex(a)) {
++            ProcBase_RequestDelete(a);
++        } else if (d > farDist) {
++            farDist = d;
++            far = i;
++        }
++    }
++    s32 bx = 0, bz = 0, best = WINDOW + 1;
++    u16 bit = 0;
++    for (s32 z = pz - WINDOW; z <= pz + WINDOW; z++) {
++        for (s32 x = px - WINDOW; x <= px + WINDOW; x++) {
++            s32 d = FtrMgr_TownDist(x - px, z - pz);
++            if (d >= best) {
++                continue;
++            }
++            u16 it = Port_FtrTownItem(x, z);
++            if (it != 0 && FtrActorGrid_GetInstance()->getActor(x, z, 0) == NULL && Port_FtrTownClear(x, z, it)) {
++                best = d;
++                bx = x;
++                bz = z;
++                bit = it;
++            }
++        }
++    }
++    if (bit == 0) {
++        return;
++    }
++    if (tab->countFree() == 0) {
++        if (far >= 0 && farDist > best + 1) {
++            ProcBase_RequestDelete(tab->get(far));
++        }
++        return;
++    }
++    gFtrSpawnBlockX = bx >> 4;
++    gFtrSpawnBlockZ = bz >> 4;
++    FtrMgr_SpawnFurniture(bx & 15, bz & 15, Item_GetFurnitureIndex(&bit), Item_GetFurnitureDirection(&bit), 0, 0);
++    gFtrSpawnBlockX = 0;
++    gFtrSpawnBlockZ = 0;
++}
++#endif
++
++#ifdef ENHANCED_PORT
++// Port_FtrDraw: an actor stands on unit (x, z) in town (else the field draws the piece's icon)
++extern "C" BOOL FtrMgr_HasActorAtTown(s32 x, s32 z) {
++    return sFurnitureManager != NULL && Scene_InTown() && FtrActorGrid_GetInstance()->getActor(x, z, 0) != NULL;
++}
++
++// PlayerActor::useHeldTool: in town, a piece the player touches (its collider's contact) takes the A button, as in a room
++extern "C" BOOL FtrMgr_IsTouchingTown(void) {
++    return sFurnitureManager != NULL && Scene_InTown() && FtrContactSet_GetInstance()->getContact(0) != NULL;
++}
++#endif
++
+ // @0x22349a8 unk_02234774.cpp
+ extern "C" void FtrMgr_NotifyNearestCabinClock(void *) {
+     Actor *p = (Actor *)PlayerActor_GetActor(4);
+-- 
+2.43.0
+

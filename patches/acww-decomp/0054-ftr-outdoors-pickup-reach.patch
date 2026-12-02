@@ -1,0 +1,42 @@
+From 1b4ea46e70e2888b2b780be7f7fd3677da99ddf6 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Sat, 28 Nov 2026 22:02:22 +0100
+Subject: [PATCH] Field: furniture outdoors, B picks up a piece the player
+ stands at
+
+PlayerActor_FieldInteractAt (ENHANCED_PORT): the game picks up the item 0xccd ahead of the player; a piece's actor
+collider stops the player about that far from the piece's square, so the square ahead was the player's own and B did
+nothing (only a piece still shown as its leaf, without an actor, could be picked up). Port_FtrReachAhead
+(modern/port/outdoor_ftr.cpp) looks one step further when a piece stands there. B reaches this through
+PlayerActor::useHeldTool, whose field path patch 0053 opened for a touched piece.
+---
+ src/ov003/unk_ov003_02204ce8.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/ov003/unk_ov003_02204ce8.cpp b/src/ov003/unk_ov003_02204ce8.cpp
+index 69fc5ee..efeef71 100644
+--- a/src/ov003/unk_ov003_02204ce8.cpp
++++ b/src/ov003/unk_ov003_02204ce8.cpp
+@@ -11803,6 +11803,9 @@ extern "C" BOOL PlayerActor_FieldStartToolAction(PlayerActor *self, s32 mode, Ve
+ }
+ }
+ 
++#ifdef ENHANCED_PORT
++extern "C" void Port_FtrReachAhead(void *player, VecFx32 *v);  // (modern/port/outdoor_ftr.cpp)
++#endif
+ namespace ns_02204d90 {
+ extern "C" BOOL PlayerActor_FieldInteractAt(PlayerActor *self, s32 a) {
+     VecFx32 v;
+@@ -11823,6 +11826,9 @@ extern "C" BOOL PlayerActor_FieldInteractAt(PlayerActor *self, s32 a) {
+             return FALSE;
+         }
+     }
++#ifdef ENHANCED_PORT
++    Port_FtrReachAhead(self, &v);  // (furniture outdoors: a piece's collider keeps the player short of its square)
++#endif
+     if ((self)->startFieldQuery(&v, 0, a)) {
+         if ((self)->requestByFieldAnswer(&v, 0)) {
+             return TRUE;
+-- 
+2.43.0
+

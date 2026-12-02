@@ -14,6 +14,13 @@ void MIi_CpuCopy32(const void *src, void *dest, u32 size);            // MI_CpuC
 
 // GX_LoadTex
 void Port_GxLoadTex(const void *pSrc, u32 dstSlotOffset, u32 szByte) {
+    // image slot 3 with no bank (the town): the port's own texture memory (furniture outdoors)
+    extern int gpu3d_port_slot_free(void);
+    extern void gpu3d_port_slot_write(u32 off, const void *src, u32 len);
+    if (dstSlotOffset >= 0x60000 && dstSlotOffset + szByte <= 0x80000 && gpu3d_port_slot_free()) {
+        gpu3d_port_slot_write(dstSlotOffset - 0x60000, pSrc, szByte);
+        return;
+    }
     // the enhanced port (VRAM): straight into the banks' own memory (vram.c), which
     // GX_BeginLoadTex leaves mapped to the texture slots; at once, by the CPU
     if (data_021fcc04 && dstSlotOffset + szByte >= data_021fcc08) {

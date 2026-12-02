@@ -1,0 +1,39 @@
+From: acww-3ds <noreply@invalid>
+Subject: [PATCH] gpu3d: the port's own texture slot shown where no bank is
+ mapped
+
+g3_tex_setup (ENHANCED_PORT) asks the console ports' gpu3d_tex_uploads.h: an image slot without a VRAM bank is
+filled by g3_port_slot_fill (slot 3 from the port's own buffer once written, else zeros as before), and the setup
+also runs when only that buffer changed (g3_port_slot_dirty). The PC builds are unchanged.
+---
+ modern/host/gpu3d/gpu3d_tex.h | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/modern/host/gpu3d/gpu3d_tex.h b/modern/host/gpu3d/gpu3d_tex.h
+index 2cf271b..1df2822 100644
+--- a/modern/host/gpu3d/gpu3d_tex.h
++++ b/modern/host/gpu3d/gpu3d_tex.h
+@@ -30,7 +30,11 @@ static u8 sPalFlat[8 * PAL_SLOT];
+ #endif
+ static int g3_tex_setup(void) {
+     static u32 done = ~0u;
++#ifdef ENHANCED_PORT
++    if (gG3VramGeneration != ~0u && gG3VramGeneration == done && !g3_port_slot_dirty()) return 0;
++#else
+     if (gG3VramGeneration != ~0u && gG3VramGeneration == done) return 0;
++#endif
+ #ifdef ENHANCED_PORT
+     gG3TexParts = -1;
+     if (done != ~0u && gG3VramGeneration != ~0u && g3_tex_uploads()) {
+@@ -60,7 +64,11 @@ static int g3_tex_setup(void) {
+         }
+     for (int s = 0; s < 4; s++) {
+         u8 *d = sImgFlat + s * IMG_SLOT;
++#ifdef ENHANCED_PORT
++        if (!sNImg[s]) { g3_port_slot_fill(s, d); continue; }  // (the port's slot 3: gpu3d_tex_uploads.h)
++#else
+         if (!sNImg[s]) { memset(d, 0, IMG_SLOT); continue; }
++#endif
+         memcpy(d, sImg[s][0], IMG_SLOT);
+         for (int i = 1; i < sNImg[s]; i++)
+             for (u32 k = 0; k < IMG_SLOT; k++) d[k] |= sImg[s][i][k];

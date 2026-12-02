@@ -1,0 +1,125 @@
+From: acww-3ds <noreply@invalid>
+Subject: [PATCH] Player: "Change my look" on the upstairs phone, the skin
+ tone, shoes and socks
+
+From AC:WW+ (github.com/migueliranzo/acww-plus, MIT), its texts, colours and map of the body palette kept, written
+again for the decompilation's code; an option, off by default (include/port_options.h, modern/port/look.cpp):
+- RoomTelephone: the Service Center's list with "Change my look." before "Downloads." ("Nothing." still the cancel);
+  a reply of the look's messages changes the look as it opens (onMessageStart).
+- PlayerErrands: two bytes of its padding (0x75, 0x76) named: the shoes' and socks' colours (AC:WW+'s byte) and the
+  skin tone chosen, per player in the player's record.
+- PlayerActor::calcTan: a faded tan no paler than the tone chosen (summer's tan still fades back to it).
+- The body model, as it loads (initShirtModel): its shoes and socks coloured.
+---
+ include/player/PlayerErrands.h          |  5 +++++
+ src/main/unk_02004558.cpp               |  6 ++++++
+ src/ov004/unk_ov004_02229660.cpp        | 15 +++++++++++++++
+ src/ov004/unk_ov004_02229660_switch.cpp |  8 ++++++++
+ 4 files changed, 34 insertions(+)
+
+diff --git a/include/player/PlayerErrands.h b/include/player/PlayerErrands.h
+index cf16e13..b9aff0c 100644
+--- a/include/player/PlayerErrands.h
++++ b/include/player/PlayerErrands.h
+@@ -53,6 +53,11 @@ public:
+     /* 0x00 */ PlayerErrandSlot slots[2];
+     /* 0x50 */ VillagerIdCtorDtor jobVillagers[3];
+     /* 0x74 */ u8 onDuty;
++#ifdef ENHANCED_PORT
++    // "Change my look" (modern/port/look.cpp), in the padding before parcelErrand: 0 is the game's own look
++    /* 0x75 */ u8 lookColors;  // the shoes' colour (low nibble) and the socks' (high nibble): AC:WW+'s byte
++    /* 0x76 */ u8 skinBase;    // the skin tone chosen + 1: the tan fades no lower
++#endif
+     /* 0x78 */ ParcelErrand parcelErrand;
+     /* 0x88 */ HouseVisitInvite houseVisitInvite;
+ };
+diff --git a/src/main/unk_02004558.cpp b/src/main/unk_02004558.cpp
+index aa075ea..563c079 100644
+--- a/src/main/unk_02004558.cpp
++++ b/src/main/unk_02004558.cpp
+@@ -1950,6 +1950,9 @@ u32 PlayerActor::calcTan(u32 r7) {
+             } else {
+                 r5 = 0;
+             }
++#ifdef ENHANCED_PORT
++            r5 = Port_LookTanFloor(obj, r5);  // "Change my look": no paler than the tone chosen
++#endif
+             if (r7 != 0) {
+                 obj->setTan(r5);
+                 PlayerActor_SetLastPlayDate(this, obj, &bits);
+@@ -3394,6 +3397,9 @@ void PlayerActor::initShirtModel() {
+     } else {
+         PlayerBodyModelRef_Load(&((PlayerActor *)this)->bodyModelRef.slot, 1);
+     }
++#ifdef ENHANCED_PORT
++    Port_LookBodyLoaded(this);  // "Change my look": the shoes' and socks' colours
++#endif
+     ((CharaClothTexRef *)(&((PlayerActor *)this)->shirtTex))->assign(data_020c61a0[PlayerSession_GetGfxSlot(((PlayerActor *)this)->sessionSlot)]);
+     PlayerActor_GetShirt(&v, ((PlayerActor *)this));
+     ((PlayerActor *)(this))->setShirtTexture(&v);
+diff --git a/src/ov004/unk_ov004_02229660.cpp b/src/ov004/unk_ov004_02229660.cpp
+index fcc3f71..e2554fb 100644
+--- a/src/ov004/unk_ov004_02229660.cpp
++++ b/src/ov004/unk_ov004_02229660.cpp
+@@ -25,6 +25,9 @@
+ #include "talk/MsgRequest.h"
+ #include "talk/TalkMsgRequest.h"
+ #include "room/RoomTelephone.h"
++#ifdef ENHANCED_PORT
++#include "port_options.h"
++#endif
+ #include "net/CommManager.h"
+ #include "game/TouchPickSphere.h"
+ #include "game/TouchPicker.h"
+@@ -451,6 +454,13 @@ void RoomTelephone::onMessageEnd(u32) {
+         break;
+     case 0xe:
+     case 0x1f:
++#ifdef ENHANCED_PORT
++        if (port_look()) {  // "Change my look" in the list, "Nothing." still the last (modern/port/look.cpp)
++            PhoneChoiceSet *s = (PhoneChoiceSet *)Port_LookPhoneChoices(Scene_GetCurrent() == 6);
++            openChoices(s, s->numChoices - 1);
++            break;
++        }
++#endif
+         if (Scene_GetCurrent() == 6) {
+             openChoices(&data_ov004_0224e298, 3);
+         } else {
+@@ -483,6 +493,11 @@ void RoomTelephone::onMessageStart(u32) {
+     case 0x2c:
+         m->voice.setMsgModeOverride(0);
+         break;
++#ifdef ENHANCED_PORT
++    default:
++        Port_LookPhoneMessage(msgIndex);  // "Change my look": a reply changes the look as it opens
++        break;
++#endif
+     }
+ }
+ 
+diff --git a/src/ov004/unk_ov004_02229660_switch.cpp b/src/ov004/unk_ov004_02229660_switch.cpp
+index 9a36a5a..ede7755 100644
+--- a/src/ov004/unk_ov004_02229660_switch.cpp
++++ b/src/ov004/unk_ov004_02229660_switch.cpp
+@@ -40,6 +40,9 @@
+ #include "proto/ov004/unk_ov004_0221e7a8.h"
+ #include "proto/ov004/unk_ov004_02229660.h"
+ #include "proto/ov004/unk_ov004_02229660_switch.h"
++#ifdef ENHANCED_PORT
++#include "port_options.h"
++#endif
+ 
+ 
+ 
+@@ -98,6 +101,11 @@ void RoomTelephone::onChoice(u32 a_) {
+     switch (msgIndex) {
+     case 0xe:
+     case 0x1f:
++#ifdef ENHANCED_PORT
++        if (port_look()) {  // "Change my look" in the list (modern/port/look.cpp)
++            r = Port_LookPhoneNext(Scene_GetCurrent() == 6, t);
++        } else
++#endif
+         if (Scene_GetCurrent() == 6) {
+             r = sRoomTelephoneChoiceMsgsScene6[t];
+         } else {

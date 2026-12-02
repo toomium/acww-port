@@ -1,0 +1,160 @@
+From: acww-3ds <noreply@invalid>
+Subject: [PATCH] Field: "Furniture outdoors" (option ACWW_OUTDOOR_FTR)
+
+From AC:WW+ (github.com/migueliranzo/acww-plus, MIT). The game's calls into modern/port/outdoor_ftr.cpp
+(include/port_options.h), each a no-op with the option off:
+- FieldObj_DrawUnits: a frame starts (Port_FtrBeginDraw: the first in a town puts the town map's covered squares
+  right); an item of category 1 / 3 / 4 that is furniture is drawn as its model (Port_FtrDraw), else the game's icon
+  as before.
+- FieldObjectManager::onDelete: the models released (Port_FtrRelease).
+- Field_SetUnitItem: the unit's item before and after (Port_FtrSetUnit): a piece put down marks its other squares
+  (0xf031, the rooms' "covered by furniture"), one taken away clears them.
+- FieldObjectShapeQuery::getUnitShape: furniture and the squares it covers are solid (Port_FtrShape before
+  FieldObj_GetShapeRecord).
+- FieldAction_RequestDrop: furniture dropped in town gets the player's facing (Port_FtrDropItem), and
+  FieldAction_FindDropUnit takes a square only when all of the piece's squares are free (Port_FtrDropFits).
+- PlayerActor_FieldUseTool: A with empty hands switches a switchable piece ahead (Port_FtrUse: lamps, sprinklers,
+  fountains), else the game's.
+- TreeDrop_SpawnSpecial: furniture shaken out of a tree is noted (Port_FtrTreeDrop): it stays a leaf.
+---
+ src/main/unk_02041e00.cpp        | 15 +++++++++++++++
+ src/ov003/unk_ov003_02204ce8.cpp |  3 +++
+ src/ov003/unk_ov003_022192b4.cpp | 23 +++++++++++++++++++++++
+ 3 files changed, 41 insertions(+)
+
+diff --git a/src/main/unk_02041e00.cpp b/src/main/unk_02041e00.cpp
+index 5326dad..3114765 100644
+--- a/src/main/unk_02041e00.cpp
++++ b/src/main/unk_02041e00.cpp
+@@ -5996,6 +5996,9 @@ extern "C" void TreeDrop_SpawnSpecial(FieldActionResultMsg *o, FieldActionReques
+             q.x = pos.x;
+             q.y = pos.y;
+             PendingUnit_Reserve(x, &q, code, 0xfff1, 0, 0, 0, 0, 0, -1);
++#ifdef ENHANCED_PORT
++            Port_FtrTreeDrop(q.x, q.y, code);  // ("Furniture outdoors": a leaf there)
++#endif
+             s32 sy = pos.y;
+             s32 sx = pos.x;
+             ((u8 *)&o->dropUnits[0])[1] = sx;
+@@ -7352,6 +7355,9 @@ extern "C" s32 FieldAction_RequestAtFreeUnit(s32 a, s32 b, u16 c) {
+ 
+ namespace nC {
+ extern "C" s32 FieldAction_RequestDrop(s32 a, u16 b) {
++#ifdef ENHANCED_PORT
++    b = Port_FtrDropItem(b);  // ("Furniture outdoors": turned the way the player faces, all its squares free)
++#endif
+     volatile u16 id = 0xfff1;
+     id = b;
+     BOOL in = FALSE;
+@@ -7360,7 +7366,13 @@ extern "C" s32 FieldAction_RequestDrop(s32 a, u16 b) {
+     if (v2 >= 0xa7 && v1 <= 0xc6) {
+         in = TRUE;
+     }
++#ifdef ENHANCED_PORT
++    s32 r = FieldAction_RequestAtFreeUnit(a, in ? 0x1a : 0x10, b);
++    Port_FtrDropDone();
++    return r;
++#else
+     return FieldAction_RequestAtFreeUnit(a, in ? 0x1a : 0x10, b);
++#endif
+ }
+ }
+ 
+@@ -7473,6 +7485,9 @@ extern "C" s32 FieldAction_FindDropUnit(u32 kind, Vec2 *p, u8 *out) {
+             u16 *t;
+             q = *p;
+             t = FieldAction_CheckFreeUnit(kind, w, x, y, &q);
++#ifdef ENHANCED_PORT
++            if (t != NULL && !Port_FtrDropFits((void *)FieldAction_CheckFreeUnit, kind, w, x, y, &q)) t = NULL;
++#endif
+             if (t != NULL && *t == 0xfff1) {
+                 Vec2 q2;
+                 q2.x = x;
+diff --git a/src/ov003/unk_ov003_02204ce8.cpp b/src/ov003/unk_ov003_02204ce8.cpp
+index 69fc5ee..4ff6e96 100644
+--- a/src/ov003/unk_ov003_02204ce8.cpp
++++ b/src/ov003/unk_ov003_02204ce8.cpp
+@@ -11514,6 +11514,9 @@ extern "C" BOOL PlayerActor_FieldUseTool(PlayerActor *self) {
+         StackPad12 pad;
+         VecFx32 t, s, z, va, vb, vc;
+     } l;
++#ifdef ENHANCED_PORT
++    if (self->actionPressed && mode == 0 && Port_FtrUse(self)) return TRUE;  // ("Furniture outdoors": a lamp ahead switched)
++#endif
+     if (self->actionPressed) {
+         l.z.x = 0;
+         l.z.y = 0;
+diff --git a/src/ov003/unk_ov003_022192b4.cpp b/src/ov003/unk_ov003_022192b4.cpp
+index 42e7d3c..8281908 100644
+--- a/src/ov003/unk_ov003_022192b4.cpp
++++ b/src/ov003/unk_ov003_022192b4.cpp
+@@ -1,3 +1,6 @@
++#ifdef ENHANCED_PORT
++#include "port_options.h"
++#endif
+ #include "ds_div.h"
+ #include "host_overlay_vars.h"
+ #include "snd/SndSeEmitter.h"
+@@ -2511,7 +2514,13 @@ BOOL FieldObjectShapeQuery::getUnitShape(s32 *a, s32 *b, s32 *c, s32 x, s32 z) {
+         s32 pz = *(volatile s32 *)&z;
+         s32 hx = px >> 4;
+         s32 hz = pz >> 4;
++#ifdef ENHANCED_PORT
++        u16 *item = (u16 *)BlockMap_GetItemPtr(g, hx, hz, px - (hx << 4), pz - (hz << 4), 0);
++        const u8 *cell = Port_FtrShape(item, px, pz);  // ("Furniture outdoors": solid on all its squares)
++        if (cell == NULL) cell = FieldObj_GetShapeRecord(item);
++#else
+         const u8 *cell = FieldObj_GetShapeRecord((u16 *)BlockMap_GetItemPtr(g, hx, hz, px - (hx << 4), pz - (hz << 4), 0));
++#endif
+         if (cell != NULL && cell[2] != 0) {
+             *a = ((s32)cell[0] << 12) >> 4;
+             *b = ((s32)cell[1] << 12) >> 4;
+@@ -4098,6 +4107,7 @@ void FieldObj_DrawUnits(O *o, BlockMap *g) {
+         half = port_wide_ranges() ? 9 * (128 + wx) / 128 + 2 : 9;
+         most = 0xfc * (2 * half + 1) / 19;
+     }
++    Port_FtrBeginDraw(o);
+ #else
+     const s32 half = 9, most = 0xfc;
+ #endif
+@@ -4202,6 +4212,9 @@ void FieldObj_DrawUnits(O *o, BlockMap *g) {
+             case 4:
+                 if (TownBlockMap_IsBuried((CellGrid *)g, l.x + i, l.z + j)) {
+                     FieldObj_DrawCrack(o, cell, l.m);
++#ifdef ENHANCED_PORT
++                } else if (Port_FtrDraw(o, cell, l.x + i, l.z + j, &l.m)) {  // "Furniture outdoors": its model
++#endif
+                 } else {
+                     idx = Item_GetInfoUnk07(cell);
+                     FieldObj_DrawModel(o, o->iconModels[idx], l.m);
+@@ -4246,6 +4259,9 @@ BOOL FieldObjectManager::onDelete() {
+     using ns_0221cb54::PendingUnits_Flush;
+     using ns_0221cb54::ModelSet_Release;
+ 
++#ifdef ENHANCED_PORT
++    Port_FtrRelease();  // ("Furniture outdoors": its models)
++#endif
+     ModelSet_Release(&iconModelSet);
+     ModelSet_Release(&dandelionModelSet);
+     ModelSet_Release(&stoneModelSet);
+@@ -4564,6 +4580,10 @@ void Field_SetUnitItem(s32 x, s32 y, u32 tile, s32 flag) {
+     Scene_InTown();
+     g = gSceneBlockMap;
+     if (g != 0) {
++#ifdef ENHANCED_PORT
++        u16 *at = (u16 *)BlockMap_GetItemPtr(g, x >> 4, y >> 4, x & 15, y & 15, 0);
++        u16 old = at != 0 ? *at : 0xfff1;
++#endif
+         t[0] = 0xfff1;
+         t[0] = tile;
+         BlockMap_SetItemAtUnit(g, (u16 *)t, x, y, 0);
+@@ -4572,6 +4592,9 @@ void Field_SetUnitItem(s32 x, s32 y, u32 tile, s32 flag) {
+         } else {
+             BlockMap_ClearBuriedAtUnit(g, x, y);
+         }
++#ifdef ENHANCED_PORT
++        Port_FtrSetUnit(x, y, old, (u16)tile);  // ("Furniture outdoors": a piece's other squares marked or cleared)
++#endif
+     }
+ }
+ }
