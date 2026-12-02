@@ -1,0 +1,43 @@
+From abfab8ce05f67f71a265c7c5d4b3f3711d888aac Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Mon, 30 Nov 2026 01:11:02 +0100
+Subject: [PATCH] 3D: the matrix product without the products of an affine
+ matrix's zeros
+
+mtx_mult (the matrix commands, and the clip matrix from the position and projection matrices) made all 64 products.
+A matrix whose last column is 0, 0, 0, 1 (the 4x3 commands' and most position matrices) needs 48: the products with
+its zeros are 0, and the last row's 1 is a shift by 12; the same sums, the same results.
+
+Azahar (the 3DS port, Old 3DS settings, ACWW_G3D_BENCH=7800, a 3D picture's commands in one go): 2,222,000 ->
+2,203,500 ticks. PC: make check the same as before. Azahar (the bench to frame 7800, without ACWW_FPS): all 7801
+screen hashes the same as a base run.
+---
+ modern/host/gpu3d/gpu3d_geom.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/modern/host/gpu3d/gpu3d_geom.c b/modern/host/gpu3d/gpu3d_geom.c
+index 2bc10df..22bc7ea 100644
+--- a/modern/host/gpu3d/gpu3d_geom.c
++++ b/modern/host/gpu3d/gpu3d_geom.c
+@@ -308,6 +308,18 @@ static void mtx_identity(Mtx *a) {
+ // *cur = a * *cur
+ static void mtx_mult(Mtx *cur, const Mtx *a) {
+     Mtx r;
++    if (!a->m[3] && !a->m[7] && !a->m[11] && a->m[15] == 0x1000) {
++        // (a's last column 0, 0, 0, 1, as the 4x3 commands' and most position matrices: the products with its zeros
++        // left out, the last row's 1 as the shift it is; the same sums, 48 multiplications, not 64)
++        for (int i = 0; i < 4; i++)
++            for (int j = 0; j < 4; j++) {
++                s64 s = (s64)a->m[i * 4] * cur->m[j] + (s64)a->m[i * 4 + 1] * cur->m[4 + j] + (s64)a->m[i * 4 + 2] * cur->m[8 + j];
++                if (i == 3) s += (s64)cur->m[12 + j] << 12;
++                r.m[i * 4 + j] = (s32)(s >> 12);
++            }
++        *cur = r;
++        return;
++    }
+     for (int i = 0; i < 4; i++)
+         for (int j = 0; j < 4; j++) {
+             s64 s = 0;
+-- 
+2.43.0
+

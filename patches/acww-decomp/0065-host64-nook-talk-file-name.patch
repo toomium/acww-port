@@ -1,0 +1,31 @@
+From b18e8e6104fd0085297e3ddb72567c4ac2fd4ee7 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Tue, 1 Dec 2026 19:02:30 +0100
+Subject: [PATCH] 64-bit: Nook's talk finds its message file by name, not at
+ this + 4 (the sell menu that never opened on a Switch)
+
+SpNpcNookShopTalk's message-end handler checks that the talk is Nook's own ("sp_npc_raccoon") before it acts on the
+message, e.g. opening the sell menu. It read the file name at this + 4, where it is on the DS (after the 4-byte vtable
+pointer); on a 64-bit build that is the vtable pointer's upper half, the names never matched and the handler returned:
+Nook said his line before the menu and the game waited for a menu nobody had asked for (frames kept running, no
+crash). It now reads MsgRequest::fileName. The DS's behaviour is unchanged.
+---
+ src/ov050/unk_ov050_02258de0.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/ov050/unk_ov050_02258de0.cpp b/src/ov050/unk_ov050_02258de0.cpp
+index 7ea8bf9..6b0331b 100644
+--- a/src/ov050/unk_ov050_02258de0.cpp
++++ b/src/ov050/unk_ov050_02258de0.cpp
+@@ -2284,7 +2284,7 @@ void SpNpcNookShopTalk::onMessageEnd(u32) {
+         return;
+     }
+     if (ownerNpc->isNook()) {
+-        if (strncmp((char *)this + 4, sSpNpcNookShopKey, strlen(sSpNpcNookShopKey)) != 0) {
++        if (strncmp(fileName, sSpNpcNookShopKey, strlen(sSpNpcNookShopKey)) != 0) {  // (the DS read it at this + 4)
+             return;
+         }
+     }
+-- 
+2.43.0
+

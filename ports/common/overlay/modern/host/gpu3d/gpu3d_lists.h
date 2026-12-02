@@ -15,13 +15,14 @@
 // Each vertex also keeps its object coordinates and its clip matrix (Rec, Seg: normal memory), so that the picture
 // can be drawn again from other matrices (replay: the pictures between the game's).
 enum { LISTS = 3, LIST_VERTS = MAX_POLYGONS * 6, MAX_SEGS = 1024, NO_SEG = 0xffff };  // (a quad is two triangles)
-enum { GPU_VERTS = 12288, GPU_INDICES = 49152, GPU_DRAWS = 512 };  // (the display lists drawn by the GPU: below)
+enum { GPU_DRAWS = 512 };  // (the display lists drawn by the GPU: below)
 typedef struct {
     u32 attr, texparam, texpal;
     u8 trans, wbuffer;
     int first, count;  // its vertices in the list
     float vx[2], vy[2];  // its viewport (sVx, sVy)
     int gpu;  // a display list's draw (g3p_gpu_draw): its number in the list's draws + 1; first, count: its indices
+    u16 seg;  // such a draw's clip matrix in the list's Segs (g3p_gpu_seg; NO_SEG: none, drawn as made)
 } Batch;
 typedef struct {
     s32 obj[3];
@@ -111,15 +112,29 @@ static void transform(s32 p[4], const s32 m[16], const s32 obj[3]) {
         p[c] = (s32)((x * m[c] + y * m[4 + c] + z * m[8 + c] + 0x1000 * (s64)m[12 + c]) >> 12);
 }
 
+// the colours of the pictures between (pair): for the list paired last, each matrix's pair in the list before + 1 (0:
+// none) and the list before's vertices under each of its matrices, in order, so that a vertex's colour goes from its
+// pair's (the vertex in the same place under the paired matrix, with the same object coordinates and texture
+// coordinates) to its own as its position does: the lighting, worked out by the game 20 times a second, otherwise
+// jumps while the ground glides. Only where both drew as many vertices under the two: a polygon culled in one of them
+// (a waving flag's back) moves the places, and a vertex took another's colour at the same spot (the flag flickered)
+static const List *sColList, *sColPrev;
+static u16 sColPair[MAX_SEGS], sColStart[MAX_SEGS + 1];
+static u16 *sColVert;  // LIST_VERTS (made by the first pair: none where the pictures between are off)
+
 // the list's vertices again into out at t (16 bits) between their seg's pair: each from its object coordinates
-// through the paired matrix (m0) and its own (m), the two positions interpolated, the colours and texture coordinates
-// as drawn; returns the vertices whose position differs from the list's (t = 1: none). The positions, not the
+// through the paired matrix (m0) and its own (m), the two positions interpolated, the colours too where the vertex
+// has its pair (sColPair), the texture coordinates as drawn; returns the vertices whose position differs from the list's (t = 1: none). The positions, not the
 // matrices, are interpolated: vertices the game made the same in both pictures (a seam between two pieces, a decal on
 // a surface) stay the same between them, where a matrix rounded element by element moved them apart.
 static int replay(const List *l, s64 t, PVertex *out) {
     int differ = 0;
+    const int col = t < 0x10000 && l == sColList && sColVert;
+    u16 nth[MAX_SEGS];  // (a vertex's place under its matrix: as pair counts the list before's)
+    if (col) memset(nth, 0, sizeof(u16) * (size_t)l->nseg);
     for (int k = 0; k < l->nbatch; k++) {
         const Batch *b = &l->batch[k];
+        if (b->gpu) continue;  // (its indices, not vertices: render() moves its matrix instead, sGpuT)
         float eq = depth_eq(b->attr);
         // (the last three vertices made: a polygon's triangles share its first vertex and an edge, and polygons in a
         // row share vertices; the same object coordinates and matrix give the same position)
@@ -128,6 +143,19 @@ static int replay(const List *l, s64 t, PVertex *out) {
             const Rec *r = &l->rec[i];
             out[i] = l->v[i];
             if (r->seg == NO_SEG) continue;
+            if (col && sColPair[r->seg]) {
+                int ps = sColPair[r->seg] - 1, n = nth[r->seg]++;
+                if (sColStart[ps] + n < sColStart[ps + 1]) {
+                    int pv = sColVert[sColStart[ps] + n];
+                    const Rec *q = &sColPrev->rec[pv];
+                    if (q->obj[0] == r->obj[0] && q->obj[1] == r->obj[1] && q->obj[2] == r->obj[2] &&
+                        sColPrev->v[pv].tc[0] == l->v[i].tc[0] && sColPrev->v[pv].tc[1] == l->v[i].tc[1])
+                        for (int c = 0; c < 3; c++) {
+                            int a = sColPrev->v[pv].col[c], d = l->v[i].col[c] - a;
+                            out[i].col[c] = (u8)(a + (int)((d * t) >> 16));
+                        }
+                }
+            }
             int j = -1;
             for (int c = 0; c < 3 && j < 0; c++) {
                 const Rec *q = recent[c] < 0 ? 0 : &l->rec[recent[c]];
@@ -209,15 +237,43 @@ static void pair(List *l, const List *pl) {
     }
     for (int i = 0; i < l->nseg; i++) {
         int j = sFound[i];
-        if (j >= 0 && sBest[i] == sBest[sClaim[j] - 1]) memcpy(l->seg[i].m0, pl->seg[j].m, sizeof l->seg[i].m0), paired++;
+        sColPair[i] = 0;
+        if (j >= 0 && sBest[i] == sBest[sClaim[j] - 1])
+            memcpy(l->seg[i].m0, pl->seg[j].m, sizeof l->seg[i].m0), paired++, sColPair[i] = (u16)(j + 1);
     }
     for (int i = 0; i < l->nseg; i++)
         if (sFound[i] >= 0) sClaim[sFound[i]] = 0;
     sInterpLists++, sInterpSegs += (u32)l->nseg, sInterpPaired += (u32)paired;
     sInterpBatches += (u32)l->nbatch, sInterpVerts += (u32)l->nv;
     if (paired * 2 < l->nseg) {
-        for (int i = 0; i < l->nseg; i++) memcpy(l->seg[i].m0, l->seg[i].m, sizeof l->seg[i].m0);
+        for (int i = 0; i < l->nseg; i++) memcpy(l->seg[i].m0, l->seg[i].m, sizeof l->seg[i].m0), sColPair[i] = 0;
         sInterpCuts++;
+    }
+    // the list before's vertices under each matrix, in order (the colours: replay)
+    if (!sColVert) sColVert = malloc(LIST_VERTS * sizeof *sColVert);
+    sColList = sColVert ? l : 0, sColPrev = pl;
+    if (sColVert) {
+        memset(sColStart, 0, sizeof(u16) * (size_t)(pl->nseg + 1));
+        for (int k = 0; k < pl->nbatch; k++)
+            if (!pl->batch[k].gpu)
+                for (int i = pl->batch[k].first; i < pl->batch[k].first + pl->batch[k].count; i++)
+                    if (pl->rec[i].seg != NO_SEG) sColStart[pl->rec[i].seg + 1]++;
+        // (a matrix's pair kept only with as many vertices under both)
+        u16 count[MAX_SEGS];
+        memset(count, 0, sizeof(u16) * (size_t)l->nseg);
+        for (int k = 0; k < l->nbatch; k++)
+            if (!l->batch[k].gpu)
+                for (int i = l->batch[k].first; i < l->batch[k].first + l->batch[k].count; i++)
+                    if (l->rec[i].seg != NO_SEG) count[l->rec[i].seg]++;
+        for (int i = 0; i < l->nseg; i++)
+            if (sColPair[i] && count[i] != sColStart[sColPair[i]]) sColPair[i] = 0;
+        for (int j = 0; j < pl->nseg; j++) sColStart[j + 1] += sColStart[j];
+        u16 fill[MAX_SEGS];
+        memcpy(fill, sColStart, sizeof(u16) * (size_t)pl->nseg);
+        for (int k = 0; k < pl->nbatch; k++)
+            if (!pl->batch[k].gpu)
+                for (int i = pl->batch[k].first; i < pl->batch[k].first + pl->batch[k].count; i++)
+                    if (pl->rec[i].seg != NO_SEG) sColVert[fill[pl->rec[i].seg]++] = (u16)i;
     }
     static int stats = -1;  // (ACWW_PICA_STATS=1: every 300 lists)
     if (stats < 0) stats = getenv("ACWW_PICA_STATS") && atoi(getenv("ACWW_PICA_STATS"));
@@ -267,7 +323,7 @@ static Batch *choose_batch(List *l, u32 attr, u32 texparam, u32 texpal, int tran
         memcmp(b->vx, sVx, sizeof sVx) || memcmp(b->vy, sVy, sizeof sVy)) {
         b = &l->batch[l->nbatch++];
         b->attr = attr, b->texparam = texparam, b->texpal = texpal, b->trans = (u8)translucent;
-        b->wbuffer = (u8)wbuffer, b->first = l->nv, b->count = 0, b->gpu = 0;
+        b->wbuffer = (u8)wbuffer, b->first = l->nv, b->count = 0, b->gpu = 0, b->seg = NO_SEG;
         memcpy(b->vx, sVx, sizeof sVx), memcpy(b->vy, sVy, sizeof sVy);
     }
     return b;
@@ -307,12 +363,16 @@ void g3p_polygon(G3Vertex *const *v, int n, u32 attr, u32 texparam, u32 texpal, 
 // their numbers in the list, then each polygon takes its vertices from there (as g3p_polygon, for a list that isn't
 // recorded)
 static PVertex *sLpv;
+static Rec *sLrec;  // (a recorded list's: each vertex's object coordinates and matrix, for g3p_list_polygon)
 static u32 sLpvN;
 int g3p_list_begin(u32 n) {
     if (n > sLpvN) {
         PVertex *p = realloc(sLpv, (size_t)n * sizeof *p);
         if (!p) return 0;
-        sLpv = p, sLpvN = n;
+        sLpv = p;
+        Rec *r = realloc(sLrec, (size_t)n * sizeof *r);
+        if (!r) return 0;
+        sLrec = r, sLpvN = n;
     }
     return 1;
 }
@@ -327,6 +387,13 @@ void g3p_list_vertices(u32 first, const G3LVertex *v, u32 n, u32 attr, int wbuff
         o->col[3] = alpha;
         o->tc[0] = v[i].tex[0], o->tc[1] = v[i].tex[1];
     }
+    if (!sList[sFill].recorded) return;
+    for (u32 i = 0; i < n; i++) {  // (as gpu3d_geom.c's vertices: what identifies its matrix, then the record)
+        Rec *r = &sLrec[first + i];
+        for (int c = 0; c < 3; c++) r->obj[c] = v[i].obj[c];
+        r->seg = v[i].seg;
+        g3p_vertex(r->seg, r->obj);
+    }
 }
 void g3p_list_polygon(const u32 *idx, int n, u32 attr, u32 texparam, u32 texpal, int translucent, int wbuffer) {
     List *l = &sList[sFill];
@@ -335,6 +402,8 @@ void g3p_list_polygon(const u32 *idx, int n, u32 attr, u32 texparam, u32 texpal,
     Batch *b = choose_batch(l, attr, texparam, texpal, translucent, wbuffer);
     PVertex *out = l->v + l->nv;
     for (int i = 1; i + 1 < n; i++) *out++ = sLpv[idx[0]], *out++ = sLpv[idx[i]], *out++ = sLpv[idx[i + 1]];
+    Rec *ro = l->rec + l->nv;
+    for (int i = 1; i + 1 < n && l->recorded; i++) *ro++ = sLrec[idx[0]], *ro++ = sLrec[idx[i]], *ro++ = sLrec[idx[i + 1]];
     l->nv += (n - 2) * 3;
     b->count += (n - 2) * 3;
 }
@@ -343,11 +412,15 @@ void g3p_list_polygon(const u32 *idx, int n, u32 attr, u32 texparam, u32 texpal,
 // with their normals are put once into linear memory, with the indices of its triangles; each time the list is sent
 // it is one draw from there (a batch of its own, in the order made), with the matrix and the lighting's values of
 // that moment for the vertex shader.
+// The room: 65,536 vertices (the 16-bit indices' most, 1.3 MB), less if linear memory hasn't that. It was 12,288,
+// and the bench's first minute in town filled 12,285 of them (old3ds-test 81): the lists of every place visited
+// later stayed on the CPU's path, the game slower the longer it was played.
 // shortcut: the room is never given back (a list whose words change, or more lists than fit, stay on the CPU's path);
-// a cache that frees old lists when a game area needs more than GPU_VERTS.
+// a cache that frees old lists if a session ever needs more than 65,536 vertices (ACWW_G3D_DLSTATS shows the room used).
 static G3GVertex *sGv;
 static u16 *sGi;
-static u32 sGvN, sGiN;
+static u32 sGvN, sGiN, sGvRoom, sGiRoom;
+u32 g3p_gpu_used(u32 *room) { *room = sGvRoom; return sGvN; }  // (gpu3d_geom_list.h's report)
 int g3p_gpu_store(const G3GVertex *v, u32 nv, u16 *idx, u32 ni, u32 *first) {
 #ifdef G3_NO_GPU_LISTS  // (a backend that doesn't draw them: the lists stay on the geometry engine's path)
     (void)v, (void)nv, (void)idx, (void)ni, (void)first;
@@ -355,13 +428,22 @@ int g3p_gpu_store(const G3GVertex *v, u32 nv, u16 *idx, u32 ni, u32 *first) {
 #endif
     static int failed;
     if (!sGv && !failed) {  // (failed 1: no memory; 2: full)
-        sGv = G3_LINEAR_ALLOC(GPU_VERTS * sizeof *sGv), sGi = G3_LINEAR_ALLOC(GPU_INDICES * sizeof *sGi);
-        if (!sGv || !sGi) {
+        static const u32 kRoom[3] = {65536, 32768, 12288};  // (vertices; twice as many indices: the lists use 1.6)
+        for (int k = 0; k < 3 && !sGv; k++) {
+            sGv = G3_LINEAR_ALLOC(kRoom[k] * sizeof *sGv), sGi = G3_LINEAR_ALLOC(2 * kRoom[k] * sizeof *sGi);
+            if (sGv && sGi) sGvRoom = kRoom[k], sGiRoom = 2 * kRoom[k];
+            else {
+                if (sGv) G3_LINEAR_FREE(sGv);
+                if (sGi) G3_LINEAR_FREE(sGi);
+                sGv = 0, sGi = 0;
+            }
+        }
+        if (!sGv) {
             failed = 1;
             fprintf(stderr, "pica: no linear memory for the display lists' vertices: they stay on the CPU's path\n");
-        }
+        } else fprintf(stderr, "pica: room for the display lists drawn by the GPU: %lu vertices\n", (unsigned long)sGvRoom);
     }
-    if (!failed && (sGvN + nv > GPU_VERTS || sGiN + ni > GPU_INDICES)) {
+    if (!failed && (sGvN + nv > sGvRoom || sGiN + ni > sGiRoom)) {
         failed = 2;  // (the lists so far stay)
         fprintf(stderr, "pica: the display lists' memory is full (%lu vertices, %lu indices): the others stay on the CPU's path\n",
                 (unsigned long)sGvN, (unsigned long)sGiN);
@@ -392,7 +474,14 @@ int g3p_gpu_draw(u32 first, u32 count, const G3GDraw *d, u32 attr, u32 texparam,
     memcpy(b->vx, sVx, sizeof sVx), memcpy(b->vy, sVy, sizeof sVy);
     l->draw[l->ndraw] = *d;
     b->gpu = ++l->ndraw;
+    b->seg = NO_SEG;
     return 1;
+}
+// the clip matrix (g3p_matrix's id) of the draw g3p_gpu_draw made last, for the pictures between: render() draws it
+// through its matrix moved from the paired one (Seg.m0) as replay() moves the CPU's vertices
+void g3p_gpu_seg(int seg) {
+    List *l = &sList[sFill];
+    if (l->nbatch && l->batch[l->nbatch - 1].gpu) l->batch[l->nbatch - 1].seg = (u16)seg;
 }
 
 // the draw g3p_gpu_draw made last goes on with the next count indices (the caller knows nothing changed since)

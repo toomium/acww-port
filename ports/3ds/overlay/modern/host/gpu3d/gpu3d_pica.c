@@ -181,7 +181,7 @@ static C3D_Tex *texture(u32 tp, u32 tpal) {
     g3_texture_rgba(tp, tpal, rgba);
     tile(rgba, e->tex.data, w, h, half16(tp));
     free(rgba);
-    C3D_TexFlush(&e->tex);
+    pdisp_flush(e->tex.data, C3D_TexCalcTotalSize(e->tex.size, e->tex.maxLevel));  // (pica_display.c: not the GSP's)
     if (is4x4) {
         palette_4x4(tp, tpal, &e->palLo, &e->palLen);
         u32 p = newest(sPalVer, PAL_SIZE, e->palLo, e->palLen);
@@ -199,6 +199,7 @@ static GPU_TEXTURE_WRAP_PARAM wrap(u32 tp, int axis) {
 
 #ifdef ENHANCED_PORT
 #define G3_LINEAR_ALLOC linearAlloc
+#define G3_LINEAR_FREE linearFree
 #include "gpu3d_lists.h"  // (the lists, the pictures between, the display lists drawn by the GPU)
 #endif
 
@@ -249,49 +250,59 @@ typedef struct {
     int trans, blend, depthEq, depthWrite, fog, id, wbuffer;
 } State;
 
-static void apply(const State *s, const G3RenderState *r) {
-    C3D_TexEnv *e = C3D_GetTexEnv(0);
-    C3D_TexEnvInit(e);
-    if (s->mode == 0) {
-        C3D_TexEnvSrc(e, C3D_Both, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
-        C3D_TexEnvFunc(e, C3D_Both, GPU_REPLACE);
-    } else if (s->mode == 1) {
-        C3D_TexEnvSrc(e, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
-        C3D_TexEnvFunc(e, C3D_Both, GPU_MODULATE);
-    } else {  // decal: the texture over the vertex colour by the texel's alpha, the polygon's alpha
-        C3D_TexEnvSrc(e, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_TEXTURE0);
-        C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
-        C3D_TexEnvFunc(e, C3D_RGB, GPU_INTERPOLATE);
-        C3D_TexEnvSrc(e, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+// The GPU's state for s, after `was`, the state set last in this picture (NULL: none yet, all of it): only the parts
+// that differ set again. Each citro3d call marks its part for the next draw to send to the GPU; setting all of them at
+// every change (mostly only the texture changes) was a quarter of the 3D's draw loop (Azahar).
+static void apply(const State *s, const State *was, const G3RenderState *r) {
+    if (!was || was->mode != s->mode) {
+        C3D_TexEnv *e = C3D_GetTexEnv(0);
+        C3D_TexEnvInit(e);
+        if (s->mode == 0) {
+            C3D_TexEnvSrc(e, C3D_Both, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(e, C3D_Both, GPU_REPLACE);
+        } else if (s->mode == 1) {
+            C3D_TexEnvSrc(e, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(e, C3D_Both, GPU_MODULATE);
+        } else {  // decal: the texture over the vertex colour by the texel's alpha, the polygon's alpha
+            C3D_TexEnvSrc(e, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_TEXTURE0);
+            C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+            C3D_TexEnvFunc(e, C3D_RGB, GPU_INTERPOLATE);
+            C3D_TexEnvSrc(e, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(e, C3D_Alpha, GPU_REPLACE);
+        }
+    }
+    if (!was) {
+        C3D_TexEnv *e = C3D_GetTexEnv(1);  // the colour premultiplied by alpha
+        C3D_TexEnvInit(e);
+        C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
+        C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, GPU_TEVOP_RGB_SRC_COLOR);
+        C3D_TexEnvFunc(e, C3D_RGB, GPU_MODULATE);
+        C3D_TexEnvSrc(e, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
         C3D_TexEnvFunc(e, C3D_Alpha, GPU_REPLACE);
     }
-    e = C3D_GetTexEnv(1);  // the colour premultiplied by alpha
-    C3D_TexEnvInit(e);
-    C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
-    C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA, GPU_TEVOP_RGB_SRC_COLOR);
-    C3D_TexEnvFunc(e, C3D_RGB, GPU_MODULATE);
-    C3D_TexEnvSrc(e, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
-    C3D_TexEnvFunc(e, C3D_Alpha, GPU_REPLACE);
-    if (s->tex) {
+    if (s->tex && (!was || was->tex != s->tex || was->wrap != s->wrap)) {
         C3D_TexSetWrap(s->tex, (GPU_TEXTURE_WRAP_PARAM)(s->wrap & 0xff), (GPU_TEXTURE_WRAP_PARAM)(s->wrap >> 8));
         C3D_TexBind(0, s->tex);
     }
     // alpha 0 never drawn; DISP3DCNT bit 2: only above ALPHA_TEST_REF (5 bits; the GPU's 8 keep the order)
-    C3D_AlphaTest(true, GPU_GREATER, r->dispcnt & 4 ? (r->alphaRef * 255 + 15) / 31 : 0);
+    if (!was) C3D_AlphaTest(true, GPU_GREATER, r->dispcnt & 4 ? (r->alphaRef * 255 + 15) / 31 : 0);
     // depth = -z / w, or -z for the W-buffer: the DS's 0-1, nearer smaller (not reversed as citro3d's own set-up: the
     // GPU computes depth in 24-bit floats, which are much finer near 0 than near 1, and the DS's depths are small)
-    C3D_DepthMap(!s->wbuffer, -1.0f, 0.0f);
-    C3D_DepthTest(true, s->depthEq ? GPU_LEQUAL : GPU_LESS, s->depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
-    if (s->trans) {
-        // not over its own ID (bits 0-6), which it then writes; the fog flag cleared unless it has fog
-        C3D_StencilTest(true, GPU_NOTEQUAL, 0x40 | s->id, 0x7f, s->fog ? 0x7f : 0xff);
-        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_MAX, GPU_ONE, s->blend ? GPU_ONE_MINUS_SRC_ALPHA : GPU_ZERO, GPU_ONE,
-                       GPU_ONE);
-    } else {
-        C3D_StencilTest(true, GPU_ALWAYS, s->fog ? 0x80 : 0, 0xff, 0x80);
-        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    if (!was || was->wbuffer != s->wbuffer) C3D_DepthMap(!s->wbuffer, -1.0f, 0.0f);
+    if (!was || was->depthEq != s->depthEq || was->depthWrite != s->depthWrite)
+        C3D_DepthTest(true, s->depthEq ? GPU_LEQUAL : GPU_LESS, s->depthWrite ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
+    if (!was || was->trans != s->trans || was->id != s->id || was->fog != s->fog || was->blend != s->blend) {
+        if (s->trans) {
+            // not over its own ID (bits 0-6), which it then writes; the fog flag cleared unless it has fog
+            C3D_StencilTest(true, GPU_NOTEQUAL, 0x40 | s->id, 0x7f, s->fog ? 0x7f : 0xff);
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_MAX, GPU_ONE, s->blend ? GPU_ONE_MINUS_SRC_ALPHA : GPU_ZERO, GPU_ONE,
+                           GPU_ONE);
+        } else {
+            C3D_StencilTest(true, GPU_ALWAYS, s->fog ? 0x80 : 0, 0xff, 0x80);
+            C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+        }
     }
-    C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_REPLACE);
+    if (!was) C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_REPLACE);
 }
 
 static void state_of(State *s, const G3RenderState *r, u32 attr, u32 texparam, u32 texpal, int trans, int wbuffer) {
@@ -336,6 +347,7 @@ static void *prepare(const G3RenderState *r, const u8 *img, const u8 *pal, int t
 // for the compositing (color NULL): a job for the GPU thread (pica_display.c), which reads the list and the textures
 // until the game's thread waits for it, into the picture chosen here (sPicture: the compositing jobs submitted
 // before it show the other one); read back: at once
+static s64 sGpuT = 0x10000;  // (the port: where this picture is between the pair, as replay's t: the GPU's draws)
 static struct {
     const G3RenderState *r;
     const u8 *img, *pal;
@@ -387,9 +399,10 @@ static void *prepare(const G3RenderState *r, const u8 *img, const u8 *pal, int t
     HostProfSaved replayProf = {gPicaProf, *gPicaProf};  // (the profile: "vertices", the pairs and the replay)
     *gPicaProf = PROF_VERTEX;
     if (direct && sJob.prev >= 0) pair(l, &sList[sJob.prev]);
+    sGpuT = 0x10000;
     if (direct && sJob.den && sReplay[0]) {  // (a picture between the game's)
         vb = sReplay[sReplayBuf ^= 1];
-        replay(l, ((s64)sJob.num << 16) / sJob.den, vb);
+        replay(l, sGpuT = ((s64)sJob.num << 16) / sJob.den, vb);
     } else if (check && sReplay[0] && l->recorded) {
         vb = sReplay[sReplayBuf ^= 1];
         differ += (unsigned)replay(l, 0x10000, vb);
@@ -402,7 +415,9 @@ static void *prepare(const G3RenderState *r, const u8 *img, const u8 *pal, int t
         HOST_PROF_ON(gPicaProf, PROF_FOG);
         for (int k = 0; k < l->nbatch; k++) {
             const Batch *b = &l->batch[k];
-            if (!(b->attr & 0x8000)) continue;
+            // (a display list's draw: first and count are indices into sGi, not vertices here. shortcut: its polygons
+            // get no fog in their alpha; the vertex shader would have to work it out from the depth)
+            if (!(b->attr & 0x8000) || b->gpu) continue;
             u32 pa = b->attr >> 16 & 31, a = pa ? pa : 31;
             for (PVertex *o = vb + b->first, *e = o + b->count; o < e; o++) {
                 float z = b->wbuffer ? -o->pos[2] : -o->pos[2] / o->pos[3];
@@ -551,8 +566,8 @@ static void render(const G3RenderState *r, void *vertices, u32 *color, u32 *dept
         int listState = 0;
         static u32 flushedV, flushedI;
         u32 gv = sGvN, gi = sGiN;
-        if (gv > flushedV) GSPGPU_FlushDataCache(sGv, gv * sizeof *sGv), flushedV = gv;
-        if (gi > flushedI) GSPGPU_FlushDataCache(sGi, gi * sizeof *sGi), flushedI = gi;
+        if (gv > flushedV) pdisp_flush(sGv, gv * sizeof *sGv), flushedV = gv;
+        if (gi > flushedI) pdisp_flush(sGi, gi * sizeof *sGi), flushedI = gi;
         for (int pass = 0; pass < 2; pass++)  // (opaque, then translucent)
             for (int k = 0; k < l->nbatch; k++) {
                 const Batch *b = &l->batch[k];
@@ -560,7 +575,7 @@ static void render(const G3RenderState *r, void *vertices, u32 *color, u32 *dept
                 State s;
                 state_of(&s, r, b->attr, b->texparam, b->texpal, b->trans, b->wbuffer);
                 if (!have || memcmp(&s, &cur, sizeof s)) {
-                    apply(&s, r);
+                    apply(&s, have ? &cur : 0, r);
                     cur = s;
                     have = 1;
                 }
@@ -572,6 +587,19 @@ static void render(const G3RenderState *r, void *vertices, u32 *color, u32 *dept
                 if (b->gpu) {
                     const G3GDraw *g = &l->draw[b->gpu - 1];
                     const float *c = g->clip, eq = depth_eq(b->attr);
+                    float moved[16];
+                    if (sGpuT < 0x10000 && b->seg != NO_SEG) {  // (a picture between: the matrix moved as replay's
+                        const Seg *sg = &l->seg[b->seg];        // positions, the same transform as dl_piece_gpu's)
+                        if (memcmp(sg->m, sg->m0, sizeof sg->m)) {
+                            s32 m[16];
+                            for (int i = 0; i < 16; i++) m[i] = sg->m0[i] + (s32)(((s64)(sg->m[i] - sg->m0[i]) * sGpuT) >> 16);
+                            for (int i = 0; i < 4; i++) {
+                                for (int j = 0; j < 3; j++) moved[4 * i + j] = (float)m[4 * j + i] * (1 / 16777216.0f);
+                                moved[4 * i + 3] = (float)m[12 + i] * (1 / 4096.0f);
+                            }
+                            c = moved;
+                        }
+                    }
                     if (!listState) C3D_SetAttrInfo(&aiList), C3D_SetBufInfo(&biList), listState = 1;
                     // (clip_pos and `target` in one matrix: the viewport, the picture, the depth. The W-buffer's
                     // is w itself; not limited to 1 as clip_pos does: beyond the far plane only)
@@ -635,7 +663,7 @@ static void render(const G3RenderState *r, void *vertices, u32 *color, u32 *dept
                 ticks = 0, total = 0;
             }
         }
-        GSPGPU_FlushDataCache(vb, (u32)l->nv * sizeof(PVertex));
+        pdisp_flush(vb, (u32)l->nv * sizeof(PVertex));
     }
 #else
     const float hy = direct ? 256.0f : (float)H;  // (the texture's rows: lines below 192 aren't drawn)
@@ -650,7 +678,7 @@ static void render(const G3RenderState *r, void *vertices, u32 *color, u32 *dept
         if (!have || memcmp(&s, &cur, sizeof s)) {
             if (nv > first) C3D_DrawArrays(GPU_TRIANGLES, first, nv - first);
             first = nv;
-            apply(&s, r);
+            apply(&s, have ? &cur : 0, r);
             cur = s;
             have = 1;
         }
@@ -685,7 +713,7 @@ static void render(const G3RenderState *r, void *vertices, u32 *color, u32 *dept
         for (int i = 1; i + 1 < p->nv; i++) sVerts[nv++] = pv[0], sVerts[nv++] = pv[i], sVerts[nv++] = pv[i + 1];
     }
     if (nv > first) C3D_DrawArrays(GPU_TRIANGLES, first, nv - first);
-    GSPGPU_FlushDataCache(sVerts, (u32)nv * sizeof(PVertex));
+    pdisp_flush(sVerts, (u32)nv * sizeof(PVertex));
 #endif
     if (direct) {  // (the GPU draws while the CPU goes on, the compositing in the same frame)
         pdisp_frame_run();

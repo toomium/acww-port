@@ -118,9 +118,21 @@ static void start_worker(void) {
     CondVar_Init(&sChanged);
     s32 prio = 0x30;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-    sWorker = threadCreate(worker, 0, 64 * 1024, prio, 2, true);
+    int core = 2;
+    sWorker = threadCreate(worker, 0, 64 * 1024, prio, core, true);
+    // ACWW_PICA_THREAD=1 on an Old 3DS (a trial, not the default): core 1 at ACWW_CORE1_LIMIT percent (80 unless set;
+    // the sound's thread shares it, plat_3ds.c sets the same share). shortcut: unmeasured; make it the Old 3DS's
+    // default only if the console's log shows more fps and no sound running dry
+    if (!sWorker && e && atoi(e) == 1) {
+        if (!getenv("ACWW_CORE1_LIMIT")) setenv("ACWW_CORE1_LIMIT", "80", 0);
+        int pct = atoi(getenv("ACWW_CORE1_LIMIT"));
+        Result r = APT_SetAppCpuTimeLimit((u32)(pct < 5 ? 5 : pct > 89 ? 89 : pct));
+        fprintf(stderr, "3ds: APT_SetAppCpuTimeLimit(%d) for the GPU work: %08lx\n", pct, (unsigned long)r);
+        sWorker = threadCreate(worker, 0, 64 * 1024, prio, core = 1, true);
+    }
     if (sWorker) gPicaProf = &gHostProfWorker;
-    fprintf(stderr, "3ds: the GPU work %s\n", sWorker ? "on core 2" : "on the game's core (no core 2)");
+    if (sWorker) fprintf(stderr, "3ds: the GPU work on core %d\n", core);
+    else fprintf(stderr, "3ds: the GPU work on the game's core (no core 2)\n");
 }
 static void wait_done(int last, int kind, int older) {
     if (!sWorker) return;
@@ -134,6 +146,48 @@ static void wait_done(int last, int kind, int older) {
 }
 void pdisp_wait(int kind, int older) { wait_done(0, kind, older); }
 static void frame_close(void);
+// The data cache written back so that the GPU reads what the CPU wrote: by the kernel on the calling core
+// (svcStoreProcessDataCache), not by GSPGPU_FlushDataCache, a request to the system's GPU service on core 1, where
+// the sound's thread is too (old3ds-test 78: the two backdrop textures' flushes, 8 KB each, 0.67 ms a composited
+// frame, the vertices' 0.60). ACWW_PICA_FLUSH=0: the GSP's, as before; so too if the kernel refuses (logged once).
+void pdisp_flush(const void *p, u32 size) {
+    static int mode = -1;
+    if (mode < 0) mode = !getenv("ACWW_PICA_FLUSH") || atoi(getenv("ACWW_PICA_FLUSH"));
+    if (mode && size) {
+        Result r = svcStoreProcessDataCache(CUR_PROCESS_HANDLE, (u32)p, size);
+        if (R_SUCCEEDED(r)) return;
+        fprintf(stderr, "pica: svcStoreProcessDataCache: %08lx; the GSP flushes the data cache\n", (unsigned long)r);
+        mode = 0;
+    }
+    GSPGPU_FlushDataCache(p, size);
+}
+static void tex_flush(C3D_Tex *t) { pdisp_flush(t->data, C3D_TexCalcTotalSize(t->size, t->maxLevel)); }
+// ACWW_PICA_TIMES=1: the wall-clock time of the compositing's calls that go through the GSP (the system's GPU service,
+// on core 1 beside the sound), ms a composited frame and calls, every 120 composited frames. The ACWW_FPS profile's
+// sampler runs on core 1 too, so its parts can't show this (old3ds-test 77: compose 0.76 ms less, the compositing's
+// wall time the same)
+enum { PT_BEGIN, PT_UPLOAD, PT_WRITTEN, PT_STOP, PT_FEND, PT_FLUSH, PT_JOB, PT_N };
+static int sTimes = -1;
+static u64 sTimeSum[PT_N], sTimeJob;
+static u32 sTimeCalls[PT_N];
+static u64 times_now(void) { return sTimes > 0 ? svcGetSystemTick() : 0; }
+static void times_add(int k, u64 t0) {
+    if (sTimes <= 0) return;
+    sTimeSum[k] += svcGetSystemTick() - t0;
+    sTimeCalls[k]++;
+}
+static void times_report(void) {
+    static const char *const kName[PT_N] = {"frame begin", "uploads", "textures written", "waiting for the GPU",
+                                            "C3D_FrameEnd", "vertices flushed", "begin to end"};
+    if (sTimes <= 0 || sTimeCalls[PT_JOB] < 120) return;
+    char line[400];
+    int n = snprintf(line, sizeof line, "pica times, ms a composited frame (calls):");
+    for (int k = 0; k < PT_N && n < (int)sizeof line; k++)
+        n += snprintf(line + n, sizeof line - (size_t)n, " %s %.2f (%lu)", kName[k],
+                      (double)sTimeSum[k] / SYSCLOCK_ARM11 * 1000 / sTimeCalls[PT_JOB], (unsigned long)sTimeCalls[k]);
+    fprintf(stderr, "%s\n", line);
+    memset(sTimeSum, 0, sizeof sTimeSum), memset(sTimeCalls, 0, sizeof sTimeCalls);
+}
 // (citro3d is the game's thread's after this: a frame a 3D job left open ended)
 void pdisp_idle(void) {
     wait_done(1, 0, 0);
@@ -244,7 +298,7 @@ void pdisp_frame_run(void) {
     // (frame_flush_commands, frame_close)
     u32 *start = gpuCmdBuf;
     C3D_FrameSplit(0);
-    GSPGPU_FlushDataCache(start, (u32)(gpuCmdBuf - start) * 4);
+    pdisp_flush(start, (u32)(gpuCmdBuf - start) * 4);
     gxCmdQueueRun((gxCmdQueue_s *)__C3D_Context);
     sRunning = 1;
     sMerged++;
@@ -256,7 +310,9 @@ static void frame_stop(void) {
     gxCmdQueue_s *q = (gxCmdQueue_s *)__C3D_Context;
     {
         HOST_PROF_ON(gPicaProf, PROF_GPU);
+        u64 t0 = times_now();
         gxCmdQueueWait(q, -1);
+        times_add(PT_STOP, t0);
     }
     gxCmdQueueStop(q);  // (not running: the queue let go at once)
     sRunning = 0;
@@ -266,7 +322,24 @@ static void frame_close(void) {
     frame_stop();
     {
         HOST_PROF_ON(gPicaProf, PROF_FEND);
-        C3D_FrameEnd(0);
+        u64 t0 = times_now();
+        // C3D_FrameEnd(0) asks the GSP (core 1, beside the sound) to flush the whole linear heap from the data cache,
+        // every frame (libcitro3d.a disassembled: GSPGPU_FlushDataCache(__ctru_linear_heap, its size) unless the
+        // flags have GX_CMDLIST_FLUSH). ACWW_PICA_HEAPFLUSH=0 (a test, off by default): the frame's commands split
+        // and flushed here as frame_open does, so that C3D_FrameEnd has none left to send with that flag (which
+        // stalled the GPU, 2026-11-02), and the flag only leaves out the heap's flush; everything else the GPU reads
+        // is flushed where it is written (pdisp_flush). Azahar has no data cache: only hardware shows whether
+        // something was missed (stale or garbled textures, vertices, 2D).
+        static int heap = -1;
+        if (heap < 0) heap = !getenv("ACWW_PICA_HEAPFLUSH") || atoi(getenv("ACWW_PICA_HEAPFLUSH"));
+        if (heap) C3D_FrameEnd(0);
+        else {
+            u32 *start = gpuCmdBuf;
+            C3D_FrameSplit(0);
+            pdisp_flush(start, (u32)(gpuCmdBuf - start) * 4);
+            C3D_FrameEnd(GX_CMDLIST_FLUSH);
+        }
+        times_add(PT_FEND, t0);
     }
     sOpen = 0;
     // ACWW_PICA_STATS: the most GX queue entries a frame took, every 300 frames ended (the queue is cleared only at
@@ -384,10 +457,12 @@ void cg_tex_free(CgTex *t) {
 void *cg_tex_texels(CgTex *t) { return t->staged ? t->stage.data : t->tex.data; }
 void cg_tex_written(CgTex *t) {
     if (!t->staged) {
-        C3D_TexFlush(&t->tex);
+        u64 t0 = times_now();
+        tex_flush(&t->tex);
+        times_add(PT_WRITTEN, t0);
         return;
     }
-    C3D_TexFlush(&t->stage);  // (the GPU copies it to VRAM: C3D_SyncTextureCopy)
+    tex_flush(&t->stage);  // (the GPU copies it to VRAM: C3D_SyncTextureCopy)
     if (sRunning && gpuCmdBufOffset) frame_stop();  // (it queues the commands before it unflushed: frame_stop)
     C3D_TexLoadImage(&t->tex, t->stage.data, GPU_TEXFACE_2D, 0);
 }
@@ -398,10 +473,12 @@ void cg_tex_repeat(CgTex *t, int on) {
 void cg_tex_upload(CgTex *t, const void *src, int w, int rows, int fmt) {
     GX_TRANSFER_FORMAT f = fmt == CG_RGBA5551 ? GX_TRANSFER_FMT_RGB5A1 : GX_TRANSFER_FMT_RGBA8;
     u32 dim = GX_BUFFER_DIM(w, rows);
-    GSPGPU_FlushDataCache(src, (u32)(w * rows * (fmt == CG_RGBA5551 ? 2 : 4)));
+    u64 t0 = times_now();
+    pdisp_flush(src, (u32)(w * rows * (fmt == CG_RGBA5551 ? 2 : 4)));
     frame_flush_commands();
     HOST_PROF_ON(gPicaProf, PROF_UPLOAD);
     C3D_SyncDisplayTransfer((u32 *)src, dim, t->tex.data, dim, kLinearToTiled | GX_TRANSFER_IN_FORMAT(f) | GX_TRANSFER_OUT_FORMAT(f));
+    times_add(PT_UPLOAD, t0);
 }
 CgTex *cg_tex_picture(void *texture3d) { return (CgTex *)texture3d; }  // (a C3D_Tex: its `tex`, the same pointer)
 void *cg_alloc(uint32_t bytes) { return linearAlloc(bytes); }
@@ -477,7 +554,13 @@ CgTex *cg_target_tex(int which) {
 int cg_screens(void) { return sScreen[0] && sScreen[1]; }
 int cg_screen_stencil(void) { return sScreenStencil; }
 
-void cg_frame_begin(void) { pdisp_frame_open(PDISP_COMP); }  // (begun by this frame's 3D job, or here)
+void cg_frame_begin(void) {  // (begun by this frame's 3D job, or here)
+    if (sTimes < 0) sTimes = getenv("ACWW_PICA_TIMES") && atoi(getenv("ACWW_PICA_TIMES"));
+    sTimeJob = times_now();
+    u64 t0 = sTimeJob;
+    pdisp_frame_open(PDISP_COMP);
+    times_add(PT_BEGIN, t0);
+}
 void cg_draw_begin(void) {
     C3D_BindProgram(&sProgram);
     C3D_AttrInfo *ai = C3D_GetAttrInfo();
@@ -493,8 +576,12 @@ void cg_draw_begin(void) {
     C3D_DepthMap(true, -1.0f, 0.0f);
 }
 void cg_frame_end(int nverts) {
-    GSPGPU_FlushDataCache(sV, (u32)nverts * sizeof(CgVertex));
+    u64 t0 = times_now();
+    pdisp_flush(sV, (u32)nverts * sizeof(CgVertex));
+    times_add(PT_FLUSH, t0);
     frame_close();
+    times_add(PT_JOB, sTimeJob);
+    times_report();
 }
 
 // screen s's picture as drawn (its target read back: 240 x its width, a turned target's rows being the screen's

@@ -1,0 +1,74 @@
+From eb4b029159ce094662670196cc7fd9b2d7599b13 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Tue, 1 Dec 2026 19:39:20 +0100
+Subject: [PATCH] Stacked fruit: a villager who buys or swaps a fruit finds it
+ in a stack too
+
+Pocket_FindItem matched a pocket's item exactly, so a villager who wanted to buy or swap a fruit the player had only
+as a stack found nothing. Under ENHANCED_PORT it now falls back to a stack of the fruit when a single fruit is asked
+for (an exact single fruit still comes first). VillagerTalk::buyItemFromPlayer leaves the stack's rest in the pocket;
+swapItemWithPlayer leaves the rest and puts the villager's item into an empty pocket (none: no swap, as when the fruit
+isn't there). The other callers take the item with Pocket_RemoveItem, which already leaves the rest.
+---
+ src/main/unk_0201c050.cpp | 17 +++++++++++++++++
+ src/main/unk_02098e90.cpp |  9 +++++++++
+ 2 files changed, 26 insertions(+)
+
+diff --git a/src/main/unk_0201c050.cpp b/src/main/unk_0201c050.cpp
+index e371b15..d3ef0d1 100644
+--- a/src/main/unk_0201c050.cpp
++++ b/src/main/unk_0201c050.cpp
+@@ -10837,6 +10837,11 @@ s32 VillagerTalk::buyItemFromPlayer() {
+         if (r2 >= 0) {
+             u16 buf[2];
+             buf[0] = 0xfff1;
++#ifdef ENHANCED_PORT
++            // of a fruit stack (Pocket_FindItem) one fruit is sold, the rest stays (port_options.h)
++            if (port_fruit_count(itemFromPlayer) == 1)
++                buf[0] = port_fruit_rest(*((PlayerInventory *)r4)->getPocket(r2));
++#endif
+             ((PlayerInventory *)r4)->setPocket((u16 *)(buf), r2, 0);
+             PlayerInventory_AddBells(r4, unk_19c_s, 1);
+             Talk_GetMoneyItem(&buf[1], unk_19c_s);
+@@ -10868,6 +10873,18 @@ s32 VillagerTalk::swapItemWithPlayer() {
+         void *r4 = PlayerData_GetCurrent();
+         u8 *r6 = (u8 *)((PlayerData *)(r4))->getInventory();
+         s32 r2 = Pocket_FindItem(&itemFromPlayer);
++#ifdef ENHANCED_PORT
++        // of a fruit stack (Pocket_FindItem) one fruit is swapped: the rest stays, the villager's item goes into an
++        // empty pocket (none: no swap, as when the fruit isn't there)
++        if (r2 >= 0 && port_fruit_count(itemFromPlayer) == 1 &&
++            port_fruit_count(*((PlayerInventory *)r6)->getPocket(r2)) > 1) {
++            u16 rest = port_fruit_rest(*((PlayerInventory *)r6)->getPocket(r2));
++            s32 e = Pocket_FindEmpty();
++            if (e < 0) return 0;
++            ((PlayerInventory *)r6)->setPocket(&rest, r2, 0);
++            r2 = e;
++        }
++#endif
+         if (r2 >= 0) {
+             ((PlayerInventory *)r6)->setPocket((u16 *)(&itemToPlayer), r2, 0);
+             Catalog_SetItem(static_cast<u8 *>(((PlayerData *)(r4))->getCatalog()), &itemToPlayer, 0, 1);
+diff --git a/src/main/unk_02098e90.cpp b/src/main/unk_02098e90.cpp
+index eb931ad..b2770c9 100644
+--- a/src/main/unk_02098e90.cpp
++++ b/src/main/unk_02098e90.cpp
+@@ -2179,6 +2179,15 @@ extern "C" s32 Pocket_FindItem(u16 *a) {
+             if (r) return i;
+         }
+     }
++#ifdef ENHANCED_PORT
++    // a single fruit asked for (a villager buying or swapping it, an errand): a stack of it has one (port_options.h);
++    // Pocket_RemoveItem then leaves the rest
++    if (port_fruit_count(*a) == 1)
++        for (i = 0; i < 15; i++)
++            if (((PlayerInventory *)(o->getInventory()))->isPocketFlagsClear(i) && port_fruit_count(p[i]) > 1 &&
++                port_fruit_kind(p[i]) == port_fruit_kind(*a))
++                return i;
++#endif
+     return -1;
+ }
+ 
+-- 
+2.43.0
+

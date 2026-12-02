@@ -96,6 +96,8 @@ typedef struct {
     u16 map[64 * 64];          // the map entries the texture shows (affine: 8-bit ones)
     u8 chars[0x10000];         // the tile data it was decoded from
     u8 pal[0x200];             // and the BG palette
+    u8 raw[0x2000];            // the map's bytes as in VRAM (rawLen of them; 0: not kept, too large)
+    u32 rawLen, charLen;       // and how much of the tile data the map uses (in 1 KB pieces)
 } BgTex;
 static BgTex sBgTex[2][4];
 static u16 sTmpMap[64 * 64];
@@ -207,6 +209,24 @@ static BgTex *bg_texture(int e, int n, const Gpu2dLineState *s) {
     // the map first: the tiles it uses (up to the highest one) are those to compare
     int tw = w / 8, th = h / 8, drawn = 0;
     u32 tileBytes = color256 ? 64 : 32;
+    // (the map's bytes, one stretch in VRAM: a text BG's 2 KB blocks follow each other. The same bytes and the same
+    // tile data under them: the texture, its period and its opacity are as they were, nothing to compare entry by
+    // entry; in town most of the frames drawn)
+    static u8 raw[sizeof t->raw];
+    u32 rawLen = (u32)(tw * th) * (kind == 2 ? 1u : 2u);
+    if (rawLen <= sizeof raw) {
+        vram_copy(raw, gran, mask, mb, rawLen);
+        if (!full && t->rawLen == rawLen && !memcmp(raw, t->raw, rawLen)) {
+            u32 o = 0;
+            for (; o < t->charLen; o += 1024) {
+                u32 a = (cb + o) & mask;
+                if (memcmp(gran[a >> 14] + (a & 0x3fff), t->chars + o, 1024)) break;
+            }
+            if (o >= t->charLen) return t;
+        }
+        memcpy(t->raw, raw, rawLen);
+    }
+    t->rawLen = rawLen <= sizeof raw ? rawLen : 0;
     read_map(sTmpMap, gran, mask, mb, tw, th, kind);
     u32 maxTile = max_tile(sTmpMap, tw * th, kind);
     // the tile data, compared where it is in 1 KB pieces (in one 16 KB granule each: the character base is in 16 KB
@@ -223,6 +243,7 @@ static BgTex *bg_texture(int e, int n, const Gpu2dLineState *s) {
                 dirty[k] = memcmp(src + (k * tileBytes - o), t->chars + k * tileBytes, tileBytes) != 0;
         memcpy(t->chars + o, src, 1024);
     }
+    t->charLen = len;
     for (int ty = 0; ty < th; ty++)
         for (int tx = 0; tx < tw; tx++) {
             u16 entry = sTmpMap[ty * tw + tx];
@@ -493,13 +514,16 @@ static void sprite_rect(const Gpu2dSprite *s, int y0, int y1) {
         rect((float)x0 + dx, (float)y0 + dy, (float)x1 + dx, (float)y1 + dy, (float)(s->u + x0 - s->x) / GPU2D_ATLAS_W,
              (float)(s->u + x1 - s->x) / GPU2D_ATLAS_W, (float)(s->v + y0 - s->y), GPU2D_ATLAS_H, 0);
 }
+// (the pieces a pass draws: [sPiece0, sPiece1) of the group's; all but in layer()'s blended pass, a draw for each
+// BLDALPHA of the group's pieces)
+static int sPiece0, sPiece1 = 1 << 30;
 // the sprites of priority sObjPrio in the group's pieces: the later in OAM first, so that the earlier is in front
 static void sprite_quads(const Group *g) {
     const Gpu2dSprite *sp = sLayers.sprites[g->engine];
     for (int k = sLayers.nsprites[g->engine] - 1; k >= 0; k--) {
         const Gpu2dSprite *s = &sp[k];
         if (s->prio != sObjPrio || s->window) continue;
-        for (int i = 0; i < g->n; i++) {
+        for (int i = sPiece0; i < g->n && i < sPiece1; i++) {
             int y0 = s->y > g->y0[i] ? s->y : g->y0[i], y1 = s->y + s->h < g->y1[i] ? s->y + s->h : g->y1[i];
             if (y1 > y0) sprite_rect(s, y0, y1);
         }
@@ -508,7 +532,7 @@ static void sprite_quads(const Group *g) {
 static void layer_pass(const Group *g, int l, int is3d, const BgTex *b) {
     begin();
     if (l == 4 && sLayers.sprite) sprite_quads(g);
-    for (int i = 0; i < g->n && !(l == 4 && sLayers.sprite); i++) {
+    for (int i = sPiece0; i < g->n && i < sPiece1 && !(l == 4 && sLayers.sprite); i++) {
         if (l != 4) { layer_quad(g, i, l, is3d, b); continue; }
         const u8 *has = sLayers.objPrio[g->engine];
         for (int y0 = g->y0[i], y1; y0 < g->y1[i]; y0 = y1) {
@@ -533,8 +557,6 @@ static int obj_lines(const Group *g, int prio) {
 static void layer(const Group *g, int l, int prio, int is3d, u32 rref, u32 rmask) {
     const Gpu2dLineState *s = g->s;
     u32 bld = s->bldcnt, effect = bld >> 6 & 3, first = bld >> l & 1, second = bld >> (8 + l) & 1;
-    u32 eva = s->bldalpha & 31, evb = s->bldalpha >> 8 & 31;
-    eva = eva > 16 ? 16 : eva, evb = evb > 16 ? 16 : evb;
     if (l == 4 && !obj_lines(g, prio)) return;  // (nothing of it to draw)
     sObjPrio = prio;
     if (l == 4 && !sLayers.sprite) cg_alpha_test(CG_EQUAL, (prio + 1) * 32);
@@ -562,14 +584,21 @@ static void layer(const Group *g, int l, int prio, int is3d, u32 rref, u32 rmask
     // blended, and marked (bit 5); elsewhere as it is; then what this layer is, where it is
     u32 cond = blend3d ? 1 : 5;
     stencil(CG_EQUAL, rref | 1 | 0x20, rmask | cond, 0x20);
+    sTag = ST_BLEND;
     if (blend3d) {
         cg_blend(s3dPremultiplied ? CG_OVER : CG_ALPHA, 0, 0);
+        layer_pass(g, l, is3d, b);
     } else {
-        // (the constant colour's red, green and blue are eva / 16, its alpha evb / 16: R in the low byte)
-        cg_blend(CG_CONSTANT, eva, evb);
+        // (the constant colour's red, green and blue are eva / 16, its alpha evb / 16: R in the low byte; a draw for
+        // each run of pieces with one BLDALPHA - the town's horizon fades it line by line, same_gpu_state)
+        for (sPiece0 = 0; sPiece0 < g->n; sPiece0 = sPiece1) {
+            u32 ba = piece_state(g, sPiece0)->bldalpha, eva = ba & 31, evb = ba >> 8 & 31;
+            for (sPiece1 = sPiece0 + 1; sPiece1 < g->n && piece_state(g, sPiece1)->bldalpha == ba; sPiece1++) {}
+            cg_blend(CG_CONSTANT, eva > 16 ? 16 : eva, evb > 16 ? 16 : evb);
+            layer_pass(g, l, is3d, b);
+        }
+        sPiece0 = 0, sPiece1 = 1 << 30;
     }
-    sTag = ST_BLEND;
-    layer_pass(g, l, is3d, b);
     if (!sAllSecond) {
         stencil(CG_EQUAL, rref, rmask | 0x20, 0);
         // (the GPU's premultiplied 3D picture over what is below elsewhere too: its colour alone is darkened where its
@@ -775,11 +804,13 @@ static int same_run(int e, int y) {
     return 1;
 }
 
-// the state the GPU is set up with for a line: what is not vertex data
+// the state the GPU is set up with for a line: what is not vertex data (BLDALPHA may differ: layer() draws a run of
+// pieces with one at a time; the town's horizon changes it on each of 18 lines, which were 18 groups, each with its
+// backdrop and passes)
 static int same_gpu_state(const Gpu2dLineState *a, const Gpu2dLineState *b) {
     return a->dispcnt == b->dispcnt && a->gpuBg == b->gpuBg && !memcmp(a->bgKind, b->bgKind, sizeof a->bgKind) &&
            !memcmp(a->bgcnt, b->bgcnt, sizeof a->bgcnt) && !memcmp(a->prio, b->prio, sizeof a->prio) &&
-           a->bldcnt == b->bldcnt && a->bldalpha == b->bldalpha && a->winin == b->winin && a->winout == b->winout &&
+           a->bldcnt == b->bldcnt && a->winin == b->winin && a->winout == b->winout &&
            a->white == b->white;
 }
 
@@ -830,6 +861,7 @@ static int margins_3d(void) {
 
 // an engine's picture, group by group of lines with the same GPU state, in pieces of lines with the same state
 static void compose(int e) {
+    HOST_PROF_ON(gPicaProf, PROF_COMPOSE);
     static Group g;
     g.engine = e, g.n = 0, g.s = &sLayers.line[e][0];
     for (int y0 = 0, y1; y0 < H; y0 = y1) {
@@ -976,9 +1008,24 @@ static int screen_unchanged(int s, int e, u32 used, u32 cpuBg, const void *textu
     u32 h = 2166136261u ^ (u32)e, drawnBefore = sBgDrawn;
     if (!cpu) {
         if (with3d) h = hash32(h, &texture3d, sizeof texture3d);
+#ifdef ENHANCED_PORT
+        // (lines 1-191 and their OBJ priorities hashed again only when the 2D renderer made them again,
+        // Gpu2dLayers.lineSerial: in town it keeps them in most frames; line 0 it makes in every frame)
+        static u32 restHash[2], restSerial[2] = {~0u, ~0u};
+        if (L->lineSerial[e] != restSerial[e]) {
+            u32 r = hash32(2166136261u, &L->line[e][1], sizeof L->line[e] - sizeof L->line[e][0]);
+            restHash[e] = hash32(r, &L->objPrio[e][1], sizeof L->objPrio[e] - 1);
+            restSerial[e] = L->lineSerial[e];
+        }
+        h = hash32(h, &L->line[e][0], sizeof L->line[e][0]);
+        h = hash32(h, &restHash[e], sizeof restHash[e]);
+        h = hash32(h, L->ref[e], sizeof L->ref[e]);
+        h = hash32(h, &L->objPrio[e][0], 1);
+#else
         h = hash32(h, L->line[e], sizeof L->line[e]);
         h = hash32(h, L->ref[e], sizeof L->ref[e]);
         h = hash32(h, L->objPrio[e], sizeof L->objPrio[e]);
+#endif
 #ifdef ENHANCED_PORT
         h = hash32(h, &L->margin[e], sizeof L->margin[e]);
         h = hash32(h, &L->iris, sizeof L->iris);
@@ -1009,11 +1056,45 @@ static int screen_unchanged(int s, int e, u32 used, u32 cpuBg, const void *textu
     }
     int same = !cpu && sProbe <= 0 && h == last[s] && sBgDrawn == drawnBefore;
     last[s] = cpu ? 0 : h;
+    // ACWW_PICA_STATS: what changed in the frames a screen is drawn again (each part's own hash), every 300 frames
+    enum { PARTS = 7 };
+    static const char *const kPart[PARTS] = {"3D picture", "lines", "reference points", "effects", "BG textures", "OBJs", "rest"};
+    static u32 lastPart[2][PARTS], changed[2][PARTS], unhashed[2];
+    if (sStats > 0 && cpu) unhashed[s]++;
+    if (sStats > 0 && !cpu) {
+        u32 part[PARTS];
+        part[0] = with3d ? hash32(0, &texture3d, sizeof texture3d) : 0;
+        part[1] = hash32(0, L->line[e], sizeof L->line[e]);
+        part[2] = hash32(0, L->ref[e], sizeof L->ref[e]);
+        part[3] = hash32(0, L->objPrio[e], sizeof L->objPrio[e]);
+#ifdef ENHANCED_PORT
+        part[3] = hash32(part[3], &L->margin[e], sizeof L->margin[e]);
+        part[3] = hash32(part[3], &L->iris, sizeof L->iris);
+        part[3] = hash32(part[3], &L->menuWipe, sizeof L->menuWipe);
+        part[3] = hash32(part[3], &L->bgAnchor[e], sizeof L->bgAnchor[e]);
+#endif
+        part[4] = sBgDrawn - drawnBefore;
+        part[5] = hash32(0, L->sprites[e], (size_t)L->nsprites[e] * sizeof L->sprites[e][0]) ^ (u32)L->nsprites[e];
+        part[6] = h;
+        for (int k = 0; k < PARTS && !same; k++)
+            changed[s][k] += k == 4 ? part[4] != 0 : part[k] != lastPart[s][k];
+        memcpy(lastPart[s], part, sizeof part);
+    }
     static u32 frames, skipped[2];  // (ACWW_PICA_STATS: how often, every 300 frames)
     skipped[s] += (u32)same;
     if (s == 1 && sStats > 0 && ++frames % 300 == 0) {
         fprintf(stderr, "pica: the top screen drawn again in %lu of 300 frames, the bottom one in %lu\n",
                 (unsigned long)(300 - skipped[0]), (unsigned long)(300 - skipped[1]));
+        for (int t = 0; t < 2; t++) {  // ("rest": any change; a frame counts in each part that changed)
+            char buf[320];
+            int at = snprintf(buf, sizeof buf, "pica: the %s screen drawn again: without a hash (CPU layers, 3D) %lu;",
+                              t ? "bottom" : "top", (unsigned long)unhashed[t]);
+            for (int k = 0; k < PARTS && at > 0 && at < (int)sizeof buf; k++)
+                at += snprintf(buf + at, sizeof buf - (size_t)at, " %s %lu", kPart[k], (unsigned long)changed[t][k]);
+            fprintf(stderr, "%s\n", buf);
+            memset(changed[t], 0, sizeof changed[t]);
+            unhashed[t] = 0;
+        }
         skipped[0] = skipped[1] = 0;
     }
     return same;

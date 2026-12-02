@@ -119,6 +119,11 @@ int port_outdoor_ftr(void) {
     if (atStart < 0) atStart = on;
     return atStart && on;
 }
+int port_no_resetti(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("ACWW_NO_RESETTI") && atoi(getenv("ACWW_NO_RESETTI"));
+    return on;
+}
 int gpu3d_wide_wanted(void);  // (gpu3d/gpu3d_geom.c: ACWW_WIDE)
 int port_wide_ranges(void) {
     static int on = -1;

@@ -1,0 +1,42 @@
+From 3c6d6280a8749c509a9cfec7f7661fb8d876ec81 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Sun, 29 Nov 2026 23:45:08 +0100
+Subject: [PATCH] 2D: a recorded line's registers copied in one go
+
+gpu_line_to, which records each line's state of each engine (384 times a frame for the GPU or the deferred layers),
+cleared the line's 40 words and then read the 28 register words through reg32, four byte loads and their shifts a
+word. The registers' bytes are the words as stored on a little-endian host (the PC, the 3DS, the Switch): one memcpy
+now, and only the words no field fills cleared (a big-endian host keeps the loop).
+
+Azahar (the 3DS port, Old 3DS settings, gpu2d_render_frame timed, not committed): 762,000 -> 664,000 ticks a frame
+(about 0.37 ms of Azahar's a frame less). PC: make check the same as before. Azahar (the bench to frame 7800, without
+ACWW_FPS): all 7801 screen hashes the same as a run of the build before (the bench takes one of two courses from
+frame 4244 on, one frame apart, by timing: this run took the other one's).
+---
+ modern/host/gpu2d/gpu2d.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/modern/host/gpu2d/gpu2d.c b/modern/host/gpu2d/gpu2d.c
+index d03f79b..6c1b176 100644
+--- a/modern/host/gpu2d/gpu2d.c
++++ b/modern/host/gpu2d/gpu2d.c
+@@ -722,8 +722,15 @@ static u32 *record_line(int n, int line);  // (deferred layers: below)
+ static u32 record_changes_so_far(void);
+ static void gpu_line_to(int n, u32 *l) {
+     const Engine *e = &sEngine[n];
+-    memset(l, 0, GPU2D_LINE_WORDS * sizeof *l);
++    _Static_assert(G2L_REGS + REG_SIZE / 4 == G2L_REF && G2L_POWCNT < GPU2D_LINE_WORDS, "the line's words");
++    // (every frame 384 times: the registers' bytes are the words' as stored on a little-endian host, one copy; the
++    // words after G2L_POWCNT 0, the others written below)
++#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++    memcpy(l + G2L_REGS, e->regs, REG_SIZE);
++#else
+     for (int k = 0; k < REG_SIZE / 4; k++) l[G2L_REGS + k] = reg32(e, (u32)k * 4);
++#endif
++    memset(l + G2L_POWCNT + 1, 0, (GPU2D_LINE_WORDS - G2L_POWCNT - 1) * sizeof *l);
+     for (int i = 0; i < 2; i++) l[G2L_REF + 2 * i] = (u32)e->refX[i], l[G2L_REF + 2 * i + 1] = (u32)e->refY[i];
+     l[G2L_WIN] = (u32)(e->winActive[0] & 3) | (u32)(e->winActive[1] & 3) << 2;
+     l[G2L_OBJMOSAIC] = (u32)e->objMosaicLine;
+-- 
+2.43.0
+

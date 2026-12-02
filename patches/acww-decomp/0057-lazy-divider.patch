@@ -1,0 +1,83 @@
+From 354060737ff26f924c571b42982b9e69ff076a15 Mon Sep 17 00:00:00 2001
+From: acww-3ds <noreply@invalid>
+Date: Sun, 29 Nov 2026 23:14:23 +0100
+Subject: [PATCH] Runtime: the divider's and square root's results made when
+ they are read
+
+FX_Div writes DIVCNT, the numerator and the denominator (two words each when 64-bit), and every one of those writes
+made the division again; on the 3DS that is a 64-bit division in software, up to five a division. The square root
+the same with SQRTCNT and its two parameter words. Now a write of an input only notes that the results are owed;
+they are made when something reads or writes them (or DIVCNT, for its division-by-zero bit), also through a DMA.
+The results depend only on the inputs' last values, so they are the same as before.
+
+In town about 38 divisions a frame (Azahar, a register probe, not committed: the divider's input writes cost about
+900 ticks more than another register write each).
+PC: make check the same as before. Azahar (the bench to frame 7800, without ACWW_FPS): all 7801 screen hashes the
+same as before.
+---
+ modern/host/hw.c | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/modern/host/hw.c b/modern/host/hw.c
+index 97cea78..fb14a80 100644
+--- a/modern/host/hw.c
++++ b/modern/host/hw.c
+@@ -556,6 +556,15 @@ static void square_root(void) {
+     while (bit) { if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else r >>= 1; bit >>= 2; }
+     R32(0x040002b4) = (u32)r;
+ }
++// The results are made when something reads or writes them (or DIVCNT, for its division-by-zero bit), not at each
++// write of an input: FX_Div writes DIVCNT, the numerator and the denominator (two words each when 64-bit) and each
++// write made the division again, a 64-bit division in software on the 3DS. The results depend only on the inputs'
++// last values, so they are the same as before.
++static u8 sDivOwed, sSqrtOwed;
++static void math_settle(u32 w) {
++    if (sDivOwed && (w == 0x04000280 || (w >= 0x040002a0 && w < 0x040002b0))) sDivOwed = 0, divide();
++    if (sSqrtOwed && w == 0x040002b4) sSqrtOwed = 0, square_root();
++}
+ 
+ static void io_write(u32 a, u32 old);
+ 
+@@ -608,10 +617,11 @@ static void dma_run(int ch) {
+     for (u32 i = 0; i < n; i++) {
+         u32 v;
+         if (src == IO1 + 0x10) v = card_read_data();
+-        else if (dma_is_io(src)) v = w == 4 ? R32((u32)src) : R16((u32)src);
++        else if (dma_is_io(src)) math_settle((u32)src & ~3u), v = w == 4 ? R32((u32)src) : R16((u32)src);
+         else v = w == 4 ? *(volatile u32 *)src : *(volatile u16 *)src;
+         if (dma_is_io(dst)) {
+             // as a CPU write would be (the display registers go to the renderer)
++            math_settle((u32)dst & ~3u);
+             u32 old = R32((u32)dst & ~3u);
+             if (w == 4) R32((u32)dst) = v; else R16((u32)dst) = (u16)v;
+             io_write((u32)dst, old);
+@@ -702,6 +712,7 @@ int host_hblank(int line) {
+     return 1;
+ }
+ static void io_read(u32 a) {
++    math_settle(a & ~3u);
+     if (sHBlankLine >= 0 && (a & ~3u) == 0x04000004) {
+         R16(0x04000004) = (u16)((R16(0x04000004) & ~7u) | 2);
+         R16(0x04000006) = (u16)sHBlankLine;
+@@ -796,8 +807,8 @@ static void io_write(u32 a, u32 old) {
+     case 0x04000184: break;  // FIFO control: pxi7.c reads it
+     case 0x04000188: pxi7_receive(R32(w)); break;
+     case 0x040001a4: card_control_written(R32(w)); break;
+-    case 0x04000280: case 0x04000290: case 0x04000294: case 0x04000298: case 0x0400029c: divide(); break;
+-    case 0x040002b0: case 0x040002b8: case 0x040002bc: square_root(); break;
++    case 0x04000280: case 0x04000290: case 0x04000294: case 0x04000298: case 0x0400029c: sDivOwed = 1; break;
++    case 0x040002b0: case 0x040002b8: case 0x040002bc: sSqrtOwed = 1; break;
+     default: break;
+     }
+ }
+@@ -886,6 +897,7 @@ static u32 io_load(u32 a, u32 size) {
+     return size == 1 ? *host_io(a) : size == 2 ? *(u16 *)host_io(a) : *(u32 *)host_io(a);
+ }
+ static void io_store(u32 a, u32 size, u32 v) {
++    math_settle(a & ~3u);  // (a write to a result: over the result made before it, as it was)
+     u32 old = R32(a & ~3u);
+     if (size == 1) *host_io(a) = (u8)v;
+     else if (size == 2) *(u16 *)host_io(a) = (u16)v;
+-- 
+2.43.0
+

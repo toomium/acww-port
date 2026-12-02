@@ -7,7 +7,8 @@
 // compositing) into a 256 x 192 one read back into the rasteriser's buffers.
 // The lists and the pictures between the game's (60 a second from the game's 20) are gpu3d_pica.c's, gpu3d_lists.h.
 // shortcut: no display lists drawn by the GPU (G3_NO_GPU_LISTS: g3p_gpu_store refuses),
-// no fog (read back: its flags as none; for the compositing: not worked into the alpha) (gpu3d_pica.c has these).
+// no colour fog (read back: its flags as none; the game uses only the alpha fog, which the compositing's pictures get
+// in their alpha, as gpu3d_pica.c's) (gpu3d_pica.c has these).
 #ifdef __SWITCH__
 
 #include <math.h>
@@ -35,6 +36,7 @@ typedef struct {
 
 // ---- the lists, the pictures between the game's: as gpu3d_pica.c's (gpu3d_lists.h); no display lists drawn by the GPU
 #define G3_LINEAR_ALLOC malloc
+#define G3_LINEAR_FREE free
 #define G3_NO_GPU_LISTS
 #include "gpu3d_lists.h"
 
@@ -385,6 +387,23 @@ static void gl_stats(u64 t0, u64 t1, u64 t2, u64 t3, int direct) {
 }
 
 static int sAheadNext, sAheadDen;
+// the fog's density (0-128) at depth z, as gpu3d_raster.c fog_pass (gpu3d_pica.c's)
+static s32 fog_density(const G3RenderState *r, s32 z) {
+    int shift = r->dispcnt >> 8 & 15;
+    s32 step = shift <= 10 ? 0x400 >> shift : 0, b0 = r->fogOffset + step, d;
+    z >>= 9;
+    if (z < b0 || !step) d = z < b0 ? r->fogTable[0] : r->fogTable[31];
+    else {
+        s32 n = (z - b0) >> (10 - shift);
+        if (n >= 31) d = r->fogTable[31];
+        else {
+            s32 frac = (z - b0) - n * step, v = (r->fogTable[n + 1] - r->fogTable[n]) * frac;
+            d = r->fogTable[n] + (v >= 0 ? v >> (10 - shift) : -(-v >> (10 - shift)));
+        }
+    }
+    return d >= 127 ? 128 : d;
+}
+
 void g3p_render(const G3RenderState *r, const u8 *img, const u8 *pal, int texChanged, u32 *color, u32 *depth, u8 *flags) {
     if (!sReady) return;
     u64 t0 = host_plat_time_ns();
@@ -432,6 +451,21 @@ void g3p_render(const G3RenderState *r, const u8 *img, const u8 *pal, int texCha
         }
         sAheadNext = den && sReplay[0] && num + 1 < den ? num + 1 : 0, sAheadDen = den;  // (the next frame's, if it is one)
     }
+    // for the compositing the fog only "alpha only" (the game's: G3X_SetFog mode 1), worked into the polygons' alpha
+    // at their vertices from their depth, as gpu3d_pica.c (with a fog alpha of 0 exactly the DS's)
+    const int fogAlpha = direct && (r->dispcnt & 0xc0) == 0xc0;
+    const u32 fa = r->fogColor >> 16 & 31;
+    if (fogAlpha)
+        for (int k = 0; k < l->nbatch; k++) {
+            const Batch *b = &l->batch[k];
+            if (!(b->attr & 0x8000)) continue;
+            u32 pa = b->attr >> 16 & 31, a = pa ? pa : 31;
+            for (PVertex *o = vb + b->first, *e = o + b->count; o < e; o++) {
+                float z = b->wbuffer ? -o->pos[2] : -o->pos[2] / o->pos[3];
+                u32 d = (u32)fog_density(r, (s32)(z < 0 ? 0 : z > 1 ? 16777215 : z * 16777215));
+                o->col[3] = (u8)((fa * d + a * (128 - d)) >> 7);
+            }
+        }
     u64 t1 = host_plat_time_ns();
     const float tw = direct ? (wide ? 512.0f : 256.0f) : W, th = direct ? 256.0f : H;  // (as gpu3d_pica.c)
     const float tx = 256 / tw, txw = (256 + 2 * (wide ? GPU3D_WIDE_X : 0)) / tw - 1;
@@ -440,9 +474,14 @@ void g3p_render(const G3RenderState *r, const u8 *img, const u8 *pal, int texCha
     glBindFramebuffer(GL_FRAMEBUFFER, direct ? sPic[sPicture].fbo : sFbo);
     const int k = direct ? sPic[0].k : 1;  // (the picture for the compositing drawn gld_scale() times as large)
     glViewport(0, 0, (GLsizei)tw * k, (GLsizei)th * k);
-    u32 cc = r->clearColor, ca = r->clearAttrHi & 31, a8 = ca * 255 / 31;
+    u32 cc = r->clearColor, ca = r->clearAttrHi & 31;
     u32 cr = rgb5_to_6(cc & 31), cg = rgb5_to_6(cc >> 5 & 31), cb = rgb5_to_6(cc >> 10 & 31);
     u32 cd = (u32)(r->clearDepth & 0x7fff) * 0x200 + ((r->clearDepth & 0x7fff) == 0x7fff ? 0x1ff : 0);
+    if (fogAlpha && (cc & 0x8000)) {  // (the clear's fog flag: its alpha fogged at the clear depth, as gpu3d_pica.c)
+        u32 d = (u32)fog_density(r, (s32)cd);
+        ca = (fa * d + ca * (128 - d)) >> 7;
+    }
+    u32 a8 = ca * 255 / 31;
     glDepthMask(GL_TRUE);
     glStencilMask(0xff);
     glClearColor(cr / 63.0f * a8 / 255, cg / 63.0f * a8 / 255, cb / 63.0f * a8 / 255, a8 / 255.0f);
