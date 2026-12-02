@@ -1,7 +1,8 @@
 // The page: the ROM checked, the console chosen, the program fetched from this site (or chosen), the ZIP.
 import { zipParts } from "./zip.mjs";
 import { checkRom, programConsole, sdFiles } from "./rom.mjs";
-import { ciaWithIcon } from "./cia.mjs";
+import { ciaFromRom } from "./cia.mjs";
+import { nroWithIcon } from "./nro.mjs";
 import { makePak } from "./pak.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -68,10 +69,13 @@ $("build").addEventListener("click", async () => {
   const c = state.console;
   let cia = c === "3ds" && $("cia").checked ? state.cia : null;
   // the game's icon on it, from the ROM; a .cia this can't read keeps its placeholder
-  if (cia) cia = await ciaWithIcon(cia, state.rom).catch((e) => (console.warn(e), cia));
+  if (cia) cia = await ciaFromRom(cia, state.rom).catch((e) => (console.warn(e), cia));
   // the data pack: the ROM's files without the game's code, for this build
   const sha1 = Uint8Array.from(state.sha1.match(/../g), (h) => parseInt(h, 16));
-  const files = sdFiles({ console: c, program: program(), pak: makePak(state.rom, sha1, state.tag), cia });
+  // the Switch: the game's icon in the Homebrew Menu, from the ROM; a .nro this can't read keeps libnx's
+  let prog = program();
+  if (c === "switch") try { prog = nroWithIcon(prog, state.rom); } catch (e) { console.warn(e); }
+  const files = sdFiles({ console: c, program: prog, pak: makePak(state.rom, sha1, state.tag), cia });
   const url = URL.createObjectURL(new Blob(zipParts(files), { type: "application/zip" }));
   const name = `acww-${c}-sd.zip`;
   const a = document.createElement("a");

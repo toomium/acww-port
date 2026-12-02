@@ -82,11 +82,12 @@ cia:
 	    "acww-3ds" $(CIA_SRC)/icon.png $(CIA)/acww.smdh
 	python3 -c "import wave; w = wave.open('$(CIA)/silence.wav', 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(32000); w.writeframes(bytes(6400)); w.close()"
 	$(CIA_TOOLS)/bin/bannertool makebanner -i $(CIA_SRC)/banner.png -a $(CIA)/silence.wav -o $(CIA)/acww.bnr
+	node tools/cia_banner.mjs $(CIA)/acww.bnr
 	$(CIA_TOOLS)/bin/makerom -f cia -o $(CIA)/acww.cia -target t -exefslogo -rsf $(CIA_SRC)/acww.rsf \
 	    -elf $(CIA)/forwarder.elf -icon $(CIA)/acww.smdh -banner $(CIA)/acww.bnr
 ifdef ROM
 	node tools/cia_icon.mjs $(CIA)/acww.cia "$(ROM)"
-	@echo "Built $(CIA)/acww.cia with the icon from your ROM (for your console only: do not pass it on)"
+	@echo "Built $(CIA)/acww.cia with the icon and logo from your ROM (for your console only: do not pass it on)"
 else
 	@echo "Built $(CIA)/acww.cia (no game content in it; install it with FBI)"
 endif
