@@ -39,10 +39,10 @@ jobs:
     container: devkitpro/devkitarm:latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install Python, Git, ninja and a PC C compiler
+      - name: Install Python, Git, ninja, a PC C compiler and Node (the .cia's banner)
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3 git ca-certificates ninja-build make gcc g++ libc6-dev
+          apt-get install -y --no-install-recommends python3 git ca-certificates ninja-build make gcc g++ libc6-dev nodejs
       - name: Fetch the decompilation (fresh; check the patches)
         run: python3 tools/bootstrap.py --clean
       # The version in the program's log: a release's tag, else dev- and the commit (a pull request's own).

@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, zipParts } from "../web/js/zip.mjs";
 import { createHash } from "node:crypto";
-import { ciaWithIcon, smdhIcons } from "../web/js/cia.mjs";
+import { ciaFromRom, smdhIcons } from "../web/js/cia.mjs";
+import { iconJpeg, nroWithIcon } from "../web/js/nro.mjs";
+import { bannerTexture, romFile, storedBanner, unpack, writeBannerTexture } from "../web/js/banner.mjs";
 import { makePak } from "../web/js/pak.mjs";
 import { checkRom, gameCode, programConsole, sdFiles, sha1Hex } from "../web/js/rom.mjs";
 
@@ -83,15 +85,70 @@ const links = [[ICON, SIZE, EXEFS + 0x1e0], [EXEFS, 0x200, CONTENT + 0x1c0],
 const hashesRight = (c) => links.every(([at, n, h]) => sha(c.subarray(at, at + n)).equals(Buffer.from(c.subarray(h, h + 32))));
 for (const [at, n, h] of links) fakeCia.set(sha(fakeCia.subarray(at, at + n)), h);
 
-const withIcon = await ciaWithIcon(fakeCia, iconRom);
+const withIcon = await ciaFromRom(fakeCia, iconRom);
 assert.deepEqual([...withIcon.subarray(ICON + 0x2040, ICON + 0x2044)], [0x00, 0xf8, 0x00, 0xf8]);  // red, RGB565
 assert.deepEqual([...withIcon.subarray(ICON + SIZE - 2)], [0x00, 0xf8]);
 assert.ok(hashesRight(withIcon));
 assert.equal(fakeCia[ICON + 0x2040], 0);                             // the one given is not changed
 const broken = fakeCia.slice();
 broken[ICON + 8] ^= 1;
-await assert.rejects(ciaWithIcon(broken, iconRom), /not laid out/);
-await assert.rejects(ciaWithIcon(enc.encode("not a .cia"), iconRom), /not laid out/);
+await assert.rejects(ciaFromRom(broken, iconRom), /not laid out/);
+await assert.rejects(ciaFromRom(enc.encode("not a .cia"), iconRom), /not laid out/);
+
+// the game's icon into a .nro: a made-up .nro (header, then the assets: an icon, a NACP, no RomFS)
+const fakeNro = new Uint8Array(0x80 + 0x38 + 4 + 8), nv = new DataView(fakeNro.buffer);
+fakeNro.set(enc.encode("NRO0"), 0x10);
+nv.setUint32(0x18, 0x80, true);
+fakeNro.set(enc.encode("ASET"), 0x80);
+[[0x38, 4], [0x3c, 8]].forEach(([at, n], i) => (nv.setBigUint64(0x88 + i * 16, BigInt(at), true), nv.setBigUint64(0x90 + i * 16, BigInt(n), true)));
+fakeNro.set(enc.encode("iconNACPnacp"), 0x80 + 0x38);
+const jpeg = iconJpeg(iconRom), withNroIcon = nroWithIcon(fakeNro, iconRom), wv = new DataView(withNroIcon.buffer);
+assert.deepEqual([...jpeg.subarray(0, 2), ...jpeg.subarray(-2)], [0xff, 0xd8, 0xff, 0xd9]);
+assert.deepEqual([0, 1, 2, 3].map((i) => Number(wv.getBigUint64(0x88 + i * 8, true))), [0x38, jpeg.length, 0x38 + jpeg.length, 8]);
+assert.deepEqual(withNroIcon.subarray(0x80 + 0x38, 0x80 + 0x38 + jpeg.length), jpeg);
+assert.equal(new TextDecoder().decode(withNroIcon.subarray(-8)), "NACPnacp");
+assert.deepEqual(withNroIcon.subarray(0, 0x88), fakeNro.subarray(0, 0x88));
+assert.throws(() => nroWithIcon(enc.encode("not a .nro"), iconRom), /not laid out/);
+// the JPEG decodes to the icon's red, where Pillow is installed
+writeFileSync(join(dir, "icon.jpg"), jpeg);
+const decoded = execFileSync("python3", ["-c", `
+import sys
+try:
+    from PIL import Image
+except ImportError:
+    print("skip"); sys.exit()
+im = Image.open(sys.argv[1]).convert("RGB")
+print(im.size, max(abs(a - b) for a, b in zip(im.getpixel((100, 100)), (255, 0, 0))) <= 2)
+`, join(dir, "icon.jpg")]).toString().trim();
+assert.ok(decoded === "skip" || decoded === "(256, 256) True", decoded);
+
+// the banner: LZ77 and LZ11 ("abc", then 3 bytes from 3 back), a file found by its path, a .bnr stored and written
+assert.equal(new TextDecoder().decode(unpack(Uint8Array.from([..."LZ77"].map((c) => c.charCodeAt(0)).concat([0x10, 6, 0, 0, 0x10, 97, 98, 99, 0x00, 0x02])))), "abcabc");
+assert.equal(new TextDecoder().decode(unpack(Uint8Array.from([0x11, 6, 0, 0, 0x10, 97, 98, 99, 0x20, 0x02]))), "abcabc");
+const fsRom = new Uint8Array(0x400), fv = new DataView(fsRom.buffer);
+fv.setUint32(0x40, 0x100, true), fv.setUint32(0x48, 0x200, true);
+// directories 0 (root: "menu/"), 1 (menu: "x", "title/"), 2 (title: "logo"); files 0 "x", 1 "logo"
+[[0x18, 0, 3], [0x20, 0, 0], [0x2c, 1, 1]].forEach(([at, first, parent], d) => (fv.setUint32(0x100 + d * 8, at, true), fv.setUint16(0x104 + d * 8, first, true), fv.setUint16(0x106 + d * 8, parent | (d ? 0xf000 : 0), true)));
+fsRom.set([0x84, ...enc.encode("menu"), 0x01, 0xf0, 0], 0x118);
+fsRom.set([0x01, ...enc.encode("x"), 0x85, ...enc.encode("title"), 0x02, 0xf0, 0], 0x120);
+fsRom.set([0x04, ...enc.encode("logo"), 0], 0x12c);
+[[0x300, 0x301], [0x310, 0x314]].forEach(([a, z], i) => (fv.setUint32(0x200 + i * 8, a, true), fv.setUint32(0x204 + i * 8, z, true)));
+fsRom.set(enc.encode("LOGO"), 0x310);
+assert.equal(new TextDecoder().decode(romFile(fsRom, "menu/title/logo")), "LOGO");
+assert.equal(romFile(fsRom, "menu/logo"), null);
+const CGFX = 0x1580 + 256 * 128 * 2, packed = new Uint8Array(4 + CGFX / 8 * 9);
+packed.set([0x11, CGFX & 255, (CGFX >> 8) & 255, CGFX >> 16]);
+const bnr = new Uint8Array(0x88 + packed.length + 4), bv = new DataView(bnr.buffer);
+bnr.set(enc.encode("CBMD")), bv.setUint32(8, 0x88, true), bv.setUint32(0x84, 0x88 + packed.length, true);
+bnr.set(packed, 0x88), bnr.set(enc.encode("CWAV"), 0x88 + packed.length);
+const stored = storedBanner(bnr), sv = new DataView(stored.buffer);
+const img = new Uint8Array(256 * 128 * 4).fill(255);
+assert.ok(writeBannerTexture(stored, 0, stored.length, bannerTexture(img)));
+const cgfx = unpack(stored.subarray(0x88, sv.getUint32(0x84, true)));
+assert.ok(cgfx.subarray(0, 0x1580).every((b) => b === 0) && cgfx.subarray(0x1580).every((b) => b === 0xff));
+assert.equal(new TextDecoder().decode(stored.subarray(sv.getUint32(0x84, true))), "CWAV");
+assert.equal(sv.getUint32(0x84, true) % 16, 0);
+assert.ok(!writeBannerTexture(bnr.slice(0, 0x100), 0, 0x100, bannerTexture(img)));  // not stored: left alone
 
 // the data pack: a made-up ROM with three files, the first an overlay's (code: left out)
 const packRom = new Uint8Array(0x400), pr = new DataView(packRom.buffer);
